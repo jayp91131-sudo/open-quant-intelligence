@@ -19,7 +19,13 @@ def test_public_exports() -> None:
         "ReasonCode",
         "StrategyOutput",
         "StrategyDecision",
+        # Evaluator
         "StrategyEvaluator",
+        # V1.1 Baseline Strategy
+        "V11_LONG_REASON",
+        "V11BaselineConfig",
+        "V11BaselineStrategy",
+        # Structured Exceptions
         "StrategyEvaluationError",
         "EmptyDatasetError",
         "InsufficientHistoryError",
