@@ -158,11 +158,11 @@ Original reason string when entry conditions pass:
 
 ---
 
-## 7. V1.1-to-M2 Signal Mapping **[Proposed V2 Mapping]**
+## 7. V1.1-to-M2 Signal Mapping **[Approved V2 Mapping]**
 
-| V1.1 Outcome | Proposed M2 `ResearchSignal` | Proposed M2 `ReasonCode` / `reason_code` | Rationale |
+| V1.1 Outcome | Approved M2 `ResearchSignal` | Approved M2 `reason_code` | Metadata Notes |
 |---|---|---|---|
-| All 4 entry conditions pass | `ResearchSignal.LONG` | `"EMA trend + RSI momentum + relative-volume surge + close breakout"` (or `ReasonCode.LONG_SIGNAL_GENERATED` — see Section 11) | V1.1 scanner emits a long candidate entry signal. |
+| All 4 entry conditions pass | `ResearchSignal.LONG` | `ReasonCode.LONG_SIGNAL_GENERATED` (`"LONG_SIGNAL_GENERATED"`) | Preserves `legacy_reason = "EMA trend + RSI momentum + relative-volume surge + close breakout"` in `metadata`. |
 | One or more entry conditions fail (including invalid/`NaN` `relative_volume`) | `ResearchSignal.HOLD` | `ReasonCode.NO_CONDITION_MET` (`"NO_CONDITION_MET"`) | In M2, `FLAT` means target zero exposure (exit), whereas `HOLD` means no state transition. V1.1 scanner has no exit logic. |
 
 - `ResearchSignal.FLAT` is **never** emitted by this migrated baseline strategy.
@@ -232,7 +232,7 @@ Verified directly against `src/open_quant_intelligence/strategy/`:
    - `compute_fingerprint()` automatically produces the canonical `sha256:...` config digest.
 
 2. **`Strategy` Protocol (`contracts.py`):**
-   - Baseline class must expose properties: `strategy_id -> str`, `version -> str`, `config -> StrategyConfig`, `minimum_history_candles -> int` (`max(60, config.breakout_lookback + 22)`), `gap_policy -> GapPolicy`, and `evaluate(history: Sequence[StrategyCandle], context: StrategyContext) -> StrategyOutput`.
+   - Baseline class must expose properties: `strategy_id -> str`, `version -> str`, `config -> StrategyConfig`, `minimum_history_candles -> int` (`max(60, config.breakout_lookback + 22)`), `gap_policy -> GapPolicy.REJECT_INTERNAL_GAPS`, and `evaluate(history: Sequence[StrategyCandle], context: StrategyContext) -> StrategyOutput`.
 
 3. **`StrategyCandle` (`contracts.py`):**
    - Exposes `open_time`, `close_time`, `open`, `high`, `low`, `close`, `base_volume`, `quote_volume`, `trade_count`.
@@ -241,35 +241,30 @@ Verified directly against `src/open_quant_intelligence/strategy/`:
 
 4. **`StrategyContext` (`contracts.py`):**
    - Exposes `symbol: str`, `timeframe: SupportedTimeframe`, `prefix_quality_report: DataQualityReport`.
-   - Note: While V1.1 was designed around `1h` candles, `StrategyContext.timeframe` is preserved on `StrategyOutput.timeframe` without assuming `1h` unless configured/restricted.
+   - **Timeframe Restriction (Approved):** `V11BaselineStrategy.evaluate()` accepts **only** `SupportedTimeframe.H1` (`"1h"`). Any other `SupportedTimeframe` is explicitly rejected with `StrategyEvaluationError` (never silently returning `HOLD`).
 
 5. **`StrategyOutput` & `ValidatedStrategyOutput` (`signals.py`):**
    - `StrategyOutput.metadata` enforces `_validate_metadata()`, which accepts **only** `int | float | str | bool` with **finite** floats (`NaN`, `inf`, and `None` raise `ValueError` or `TypeError`).
-   - **Critical Constraint:** When `avg_volume_20 == 0` (invalid/`NaN` `relative_volume`), `relative_volume` **must not** be written as `float("nan")` or `None` into `StrategyOutput.metadata`. Instead, omit `relative_volume` (or record `relative_volume_valid: False`) and ensure `score` only includes valid finite terms (or is omitted/`0.0` per owner approval).
+   - **Zero-Volume Constraint (Approved):** When `avg_volume_20 == 0` (invalid/`NaN` `relative_volume`), `V11BaselineStrategy` emits `HOLD`, records `relative_volume_valid=False`, and **omits both `relative_volume` and `score`** from `metadata` (never substituting a zero volume-score component).
    - `StrategyEvaluator` validates `strategy_id`, `strategy_version`, `config_fingerprint`, `symbol`, `timeframe`, `source_candle_open_time`, `source_candle_close_time`, and `decision_time` before issuing `ValidatedStrategyOutput` and assembling `StrategyDecision`.
 
 ---
 
-## 11. Known Limitations and Unresolved Decisions
+## 11. Known Limitations and Resolved Owner Decisions
 
-The following decisions are **not specified** by the V1.1 source and **require explicit Project Owner approval** before implementing `baseline.py`:
+All four M2 baseline design decisions have been **explicitly resolved and approved by the Project Owner**:
 
-1. **[Unresolved Decision 1 — `GapPolicy` Selection]:**
-   - M2 `GapPolicy` provides two options:
-     - `GapPolicy.STRICT_GAP_FREE`: Rejects evaluation if *any* gap (including leading gaps) exists in `[requested_since_ms, T.close_time)`.
-     - `GapPolicy.REJECT_INTERNAL_GAPS`: Permits leading gaps before the first available candle, but rejects any internal gap between candles in the evaluated prefix.
-   - *Owner Decision Required:* Should the V1.1 baseline declare `STRICT_GAP_FREE` or `REJECT_INTERNAL_GAPS`? (Note: because EMA20, EMA50, RSI14, `avg_volume_20`, and `prior_high` assume contiguous bars, `STRICT_GAP_FREE` or `REJECT_INTERNAL_GAPS` both protect indicator continuity; `REJECT_INTERNAL_GAPS` allows evaluating a continuous series that starts after `requested_since`, whereas `STRICT_GAP_FREE` rejects any prefix with leading gaps.)
+1. **[Resolved — Decision 1 (`GapPolicy` Selection)]:**
+   - **Approved:** `GapPolicy.REJECT_INTERNAL_GAPS`. Leading gaps before the first available candle are permitted, while any internal gap between candles in the evaluated prefix is strictly rejected.
 
-2. **[Unresolved Decision 2 — `reason_code` Exact String]:**
-   - V1.1 emits `"EMA trend + RSI momentum + relative-volume surge + close breakout"` on entry.
-   - M2 `signals.py` defines `ReasonCode.LONG_SIGNAL_GENERATED = "LONG_SIGNAL_GENERATED"` and `ReasonCode.NO_CONDITION_MET = "NO_CONDITION_MET"`.
-   - *Owner Decision Required:* On `LONG`, should `reason_code` use the literal V1.1 string `"EMA trend + RSI momentum + relative-volume surge + close breakout"` (preserving exact text parity) or `ReasonCode.LONG_SIGNAL_GENERATED` (with the V1.1 text in `metadata`)?
+2. **[Resolved — Decision 2 (`reason_code` on `LONG`)]:**
+   - **Approved:** `ReasonCode.LONG_SIGNAL_GENERATED` (`"LONG_SIGNAL_GENERATED"`), with the original V1.1 explanation preserved in metadata as `legacy_reason = "EMA trend + RSI momentum + relative-volume surge + close breakout"`.
 
-3. **[Unresolved Decision 3 — Metadata & Score Representation When `avg_volume_20 == 0`]:**
-   - When `avg_volume_20 == 0.0`, `relative_volume` is invalid/`NaN`. Because `StrategyOutput.metadata` forbids `NaN` and `None`, confirm the exact metadata convention: omit `relative_volume` from `metadata`, set `relative_volume_valid=False`, and treat the volume score component as `0.0` (so `score` remains finite) or omit `score`?
+3. **[Resolved — Decision 3 (Zero-Volume Denominator `avg_volume_20 == 0`)]:**
+   - **Approved:** Emit `HOLD`, omit `relative_volume`, record `relative_volume_valid=False`, and **omit `score`** from metadata (never substituting a zero volume-score component).
 
-4. **[Unresolved Decision 4 — Timeframe Restriction]:**
-   - V1.1 ran on `1h` candles. Should `baseline.py` accept any `SupportedTimeframe` supplied by `StrategyContext.timeframe` or explicitly restrict/warn on non-`1h` timeframes?
+4. **[Resolved — Decision 4 (Timeframe Scope)]:**
+   - **Approved:** Restrict the migrated V1.1 baseline to `SupportedTimeframe.H1` (`"1h"`). Reject every other timeframe explicitly with `StrategyEvaluationError`.
 
 5. **Known M1 Limitation (Out of M2 Scope):**
    - M1's `DuckDBCatalog` stores `requested_since`/`requested_until` as timezone-naive `TIMESTAMP` in DuckDB, creating a cross-timezone portability limitation if a `.duckdb` file is moved across OS timezones. Tracked as a separate future M1 schema task; not modified in M2.
@@ -305,8 +300,8 @@ M2 will be eligible for final acceptance only when all of the following are sati
 All four open decisions were explicitly approved by the Project Owner:
 
 - [x] **Indicator & Signal Parity Approved:** EMA20/EMA50 (`adjust=False`), Pandas EWM RSI(14) (`min_periods=14`, special cases `100`/`0`/`50`), `shift(1)` volume/breakout exclusions, warmup `max(60, breakout_lookback + 22)`, and `LONG` / `HOLD` mapping (no `FLAT`).
-- [x] **Decision 1 (`GapPolicy`):** `GapPolicy.STRICT_GAP_FREE`.
-- [x] **Decision 2 (`reason_code`):** Literal V1.1 string `"EMA trend + RSI momentum + relative-volume surge + close breakout"` on `LONG` (`ReasonCode.NO_CONDITION_MET` on `HOLD`).
-- [x] **Decision 3 (Zero-Volume Metadata):** Omit `relative_volume`, set `relative_volume_valid=False`, and keep `score` finite (volume term = `0.0`) when `avg_volume_20 == 0`.
-- [x] **Decision 4 (Timeframe Scope):** Accept any `SupportedTimeframe` from `StrategyContext.timeframe`.
+- [x] **Decision 1 (`GapPolicy`):** `GapPolicy.REJECT_INTERNAL_GAPS`.
+- [x] **Decision 2 (`reason_code`):** `ReasonCode.LONG_SIGNAL_GENERATED` on `LONG`, with `legacy_reason = "EMA trend + RSI momentum + relative-volume surge + close breakout"` preserved in `metadata` (`ReasonCode.NO_CONDITION_MET` on `HOLD`).
+- [x] **Decision 3 (Zero-Volume Metadata):** Emit `HOLD`, omit `relative_volume`, set `relative_volume_valid=False`, and omit `score` from `metadata` when `avg_volume_20 == 0`.
+- [x] **Decision 4 (Timeframe Scope):** Restrict `V11BaselineStrategy` to `SupportedTimeframe.H1` (`"1h"`); explicitly reject any other timeframe.
 - [x] **M3 Exclusions Confirmed:** Stop/target/sizing/fees/slippage/universe selection remain deferred to M3.

@@ -23,6 +23,7 @@ from open_quant_intelligence.strategy import (
     StrategyCandle,
     StrategyContext,
     StrategyDataGapError,
+    StrategyEvaluationError,
     StrategyEvaluator,
     V11BaselineConfig,
     V11BaselineStrategy,
@@ -128,14 +129,16 @@ def test_gp_ind_01_02_ema_and_rsi_golden_parity(tmp_path: Path) -> None:
     assert dec.metadata["rsi14"] == 100.0
     assert dec.signal == ResearchSignal.HOLD
 
-    # Non-trivial alternating series matching exact hard-coded Pandas EWM RSI
+    # Non-trivial alternating series matching exact hard-coded Pandas EWM RSI and V1.1 score
     alt_closes = [100.0 + (2.0 if i % 3 != 0 else -1.0) + i * 0.2 for i in range(59)] + [125.0]
     alt_candles = _build_candles(alt_closes, volumes=volumes)
     _, _, alt_ctx = commit_and_build_context(tmp_path / "alt", alt_candles)
     alt_dec = StrategyEvaluator.evaluate_at(alt_candles, target_index=59, context=alt_ctx, strategy=strat)
     assert math.isclose(float(alt_dec.metadata["rsi14"]), 69.72802247676898, rel_tol=1e-9, abs_tol=1e-12)
+    assert math.isclose(float(alt_dec.metadata["score"]), 79.72802247676898, rel_tol=1e-9, abs_tol=1e-12)
     assert alt_dec.signal == ResearchSignal.LONG
-    assert alt_dec.reason_code == V11_LONG_REASON
+    assert alt_dec.reason_code == ReasonCode.LONG_SIGNAL_GENERATED
+    assert alt_dec.metadata["legacy_reason"] == V11_LONG_REASON
 
 
 def test_gp_ind_03_04_05_06_rsi_edge_cases() -> None:
@@ -170,7 +173,7 @@ def test_gp_ind_07_08_09_volume_and_breakout_exclusions(tmp_path: Path) -> None:
     assert dec.metadata["prior_high"] < 140.0
     assert dec.signal == ResearchSignal.LONG
 
-    # GP-IND-09: zero avg_volume_20 -> invalid relative_volume, no NaN in metadata, emits HOLD
+    # GP-IND-09: zero avg_volume_20 -> invalid relative_volume & score omitted, emits HOLD
     zero_vols = [0.0] * 59 + [200.0]
     zero_candles = _build_candles(alt_closes, highs=highs, volumes=zero_vols)
     _, _, zero_ctx = commit_and_build_context(tmp_path / "zero", zero_candles)
@@ -180,8 +183,8 @@ def test_gp_ind_07_08_09_volume_and_breakout_exclusions(tmp_path: Path) -> None:
     assert zero_dec.metadata["avg_volume_20"] == 0.0
     assert zero_dec.metadata["relative_volume_valid"] is False
     assert "relative_volume" not in zero_dec.metadata
+    assert "score" not in zero_dec.metadata
     assert zero_dec.metadata["volume_ok"] is False
-    assert math.isfinite(float(zero_dec.metadata["score"]))
     assert zero_dec.signal == ResearchSignal.HOLD
     assert zero_dec.reason_code == ReasonCode.NO_CONDITION_MET
 
@@ -309,7 +312,8 @@ def test_gp_cau_01_to_05_causality_integrity_and_provenance(tmp_path: Path) -> N
 
     # GP-CAU-01 & GP-CAU-02: exact invariance at index 59 despite wild future candle 60
     assert dec_1.signal == dec_2.signal == ResearchSignal.LONG
-    assert dec_1.reason_code == dec_2.reason_code == V11_LONG_REASON
+    assert dec_1.reason_code == dec_2.reason_code == ReasonCode.LONG_SIGNAL_GENERATED
+    assert dec_1.metadata["legacy_reason"] == V11_LONG_REASON
     assert dec_1.metadata == dec_2.metadata
     # GP-CAU-05: decision timestamp & catalog provenance
     assert dec_1.decision_time == prefix_60[-1].close_time
@@ -367,13 +371,155 @@ def test_gp_cau_01_to_05_causality_integrity_and_provenance(tmp_path: Path) -> N
         since_dt=gapped[0].open_time,
         until_dt=gapped[-1].close_time,
     )
-    assert strat.gap_policy == GapPolicy.STRICT_GAP_FREE
+    assert strat.gap_policy == GapPolicy.REJECT_INTERNAL_GAPS
     with pytest.raises(StrategyDataGapError):
         StrategyEvaluator.evaluate_at(gapped, target_index=59, context=gap_ctx, strategy=strat)
+
+    # Leading gap before first candle is permitted under REJECT_INTERNAL_GAPS
+    _, _, leading_ctx = commit_and_build_context(
+        tmp_path / "leading_gap",
+        prefix_60,
+        since_dt=prefix_60[0].open_time - timedelta(hours=2),
+        until_dt=prefix_60[-1].close_time,
+    )
+    leading_dec = StrategyEvaluator.evaluate_at(prefix_60, target_index=59, context=leading_ctx, strategy=strat)
+    assert leading_dec.signal == ResearchSignal.LONG
 
     # GP-CAU-04: Parameter isolation (increasing volume_multiple=3.0 flips LONG -> HOLD)
     strict_vol_strat = V11BaselineStrategy(V11BaselineConfig(volume_multiple=3.0))
     dec_strict = StrategyEvaluator.evaluate_at(c60_v1, target_index=59, context=ctx_1, strategy=strict_vol_strat)
     assert dec_strict.metadata["volume_ok"] is False
     assert dec_strict.signal == ResearchSignal.HOLD
-    assert dec_strict.metadata["score"] == dec_1.metadata["score"]
+    assert dec_strict.metadata["relative_volume"] == dec_1.metadata["relative_volume"]
+    assert "score" not in dec_strict.metadata
+
+
+@pytest.mark.parametrize(
+    "bad_tf",
+    [
+        SupportedTimeframe.M15,
+        SupportedTimeframe.H4,
+        SupportedTimeframe.D1,
+    ],
+)
+def test_v11_rejects_non_h1_timeframes(tmp_path: Path, bad_tf: SupportedTimeframe) -> None:
+    """Verify V11BaselineStrategy explicitly rejects non-1h timeframes instead of returning HOLD."""
+    alt_closes = [100.0 + (2.0 if i % 3 != 0 else -1.0) + i * 0.2 for i in range(59)] + [125.0]
+    step_hours = 4 if bad_tf == SupportedTimeframe.H4 else (24 if bad_tf == SupportedTimeframe.D1 else 0)
+    step = timedelta(hours=step_hours) if step_hours else timedelta(minutes=15)
+
+    candles: list[Candle] = []
+    for idx, close_val in enumerate(alt_closes):
+        op_time = _EPOCH + step * idx
+        cl_time = op_time + step
+        open_val = alt_closes[idx - 1] if idx > 0 else close_val
+        candles.append(
+            Candle(
+                exchange_id="binance",
+                market_type="spot",
+                symbol="BTC/USDT",
+                timeframe=bad_tf.value,
+                open_time=op_time,
+                close_time=cl_time,
+                open=open_val,
+                high=max(open_val, close_val) + 1.0,
+                low=max(0.01, min(open_val, close_val) - 1.0),
+                close=close_val,
+                base_volume=250.0 if idx == 59 else 100.0,
+                is_closed=True,
+            )
+        )
+
+    _, _, ctx = commit_and_build_context(tmp_path, candles, timeframe=bad_tf)
+    with pytest.raises(StrategyEvaluationError, match="supports only SupportedTimeframe.H1"):
+        StrategyEvaluator.evaluate_at(candles, target_index=59, context=ctx, strategy=V11BaselineStrategy())
+
+
+def test_v11_score_parity_long_only_and_omitted_on_hold() -> None:
+    """V1.1 parity: score is computed only on LONG; HOLD omits score even with valid volume."""
+    strat = V11BaselineStrategy()
+    long_closes = [100.0 + (2.0 if i % 3 != 0 else -1.0) + i * 0.2 for i in range(59)] + [125.0]
+
+    # 1. LONG with valid volume -> exact V1.1 score
+    long_candles = _build_candles(long_closes, volumes=[1000.0] * 59 + [2500.0])
+    sc_long = tuple(StrategyCandle.from_candle(c) for c in long_candles)
+    long_out = strat.evaluate(sc_long, _make_strategy_context(long_candles))
+    assert long_out.signal == ResearchSignal.LONG
+    assert long_out.metadata["relative_volume_valid"] is True
+    assert long_out.metadata["relative_volume"] == pytest.approx(2.5, rel=1e-12)
+    expected_score = min(100.0, 15.0 + (float(long_out.metadata["rsi14"]) - 50.0) + 25.0 + 20.0)
+    assert long_out.metadata["score"] == pytest.approx(expected_score, rel=1e-12)
+
+    # 2. HOLD caused by trend failure -> valid relative_volume kept, score omitted
+    trend_fail_candles = _build_candles([100.0] * 59 + [99.0], volumes=[100.0] * 59 + [250.0])
+    sc_trend = tuple(StrategyCandle.from_candle(c) for c in trend_fail_candles)
+    trend_out = strat.evaluate(sc_trend, _make_strategy_context(trend_fail_candles))
+    assert trend_out.signal == ResearchSignal.HOLD
+    assert trend_out.metadata["trend_ok"] is False
+    assert trend_out.metadata["relative_volume_valid"] is True
+    assert trend_out.metadata["relative_volume"] == pytest.approx(2.5, rel=1e-12)
+    assert "score" not in trend_out.metadata
+    assert "legacy_reason" not in trend_out.metadata
+
+    # 3. HOLD caused by RSI failure (all other conditions pass) -> valid relative_volume kept, score omitted
+    rsi_fail_candles = _build_candles(
+        [100.0 + i * 0.5 for i in range(59)] + [135.0],
+        volumes=[100.0] * 59 + [250.0],
+    )
+    sc_rsi = tuple(StrategyCandle.from_candle(c) for c in rsi_fail_candles)
+    rsi_out = strat.evaluate(sc_rsi, _make_strategy_context(rsi_fail_candles))
+    assert rsi_out.signal == ResearchSignal.HOLD
+    assert rsi_out.metadata["trend_ok"] is True
+    assert rsi_out.metadata["momentum_ok"] is False
+    assert rsi_out.metadata["volume_ok"] is True
+    assert rsi_out.metadata["breakout_ok"] is True
+    assert rsi_out.metadata["relative_volume_valid"] is True
+    assert rsi_out.metadata["relative_volume"] == pytest.approx(2.5, rel=1e-12)
+    assert "score" not in rsi_out.metadata
+    assert "legacy_reason" not in rsi_out.metadata
+
+    # 4. HOLD caused by volume threshold failure (other conditions pass) -> relative_volume kept, score omitted
+    vol_fail_candles = _build_candles(long_closes, volumes=[1000.0] * 59 + [1500.0])
+    sc_vol = tuple(StrategyCandle.from_candle(c) for c in vol_fail_candles)
+    vol_out = strat.evaluate(sc_vol, _make_strategy_context(vol_fail_candles))
+    assert vol_out.signal == ResearchSignal.HOLD
+    assert vol_out.metadata["trend_ok"] is True
+    assert vol_out.metadata["momentum_ok"] is True
+    assert vol_out.metadata["volume_ok"] is False
+    assert vol_out.metadata["breakout_ok"] is True
+    assert vol_out.metadata["relative_volume_valid"] is True
+    assert vol_out.metadata["relative_volume"] == pytest.approx(1.5, rel=1e-12)
+    assert "score" not in vol_out.metadata
+    assert "legacy_reason" not in vol_out.metadata
+
+    # 5. HOLD caused by breakout failure (all other conditions pass) -> valid relative_volume kept, score omitted
+    highs_no_breakout = [max(long_closes[max(0, i - 1)], long_closes[i]) + 1.0 for i in range(60)]
+    highs_no_breakout[58] = 125.0
+    highs_no_breakout[59] = 126.0
+    breakout_fail_candles = _build_candles(
+        long_closes,
+        highs=highs_no_breakout,
+        volumes=[1000.0] * 59 + [2500.0],
+    )
+    sc_brk = tuple(StrategyCandle.from_candle(c) for c in breakout_fail_candles)
+    brk_out = strat.evaluate(sc_brk, _make_strategy_context(breakout_fail_candles))
+    assert brk_out.signal == ResearchSignal.HOLD
+    assert brk_out.metadata["trend_ok"] is True
+    assert brk_out.metadata["momentum_ok"] is True
+    assert brk_out.metadata["volume_ok"] is True
+    assert brk_out.metadata["breakout_ok"] is False
+    assert brk_out.metadata["relative_volume_valid"] is True
+    assert brk_out.metadata["relative_volume"] == pytest.approx(2.5, rel=1e-12)
+    assert "score" not in brk_out.metadata
+    assert "legacy_reason" not in brk_out.metadata
+
+    # 6. Zero average volume -> HOLD, relative_volume_valid=False, both relative_volume and score omitted
+    zero_vol_candles = _build_candles(long_closes, volumes=[0.0] * 59 + [2500.0])
+    sc_zero = tuple(StrategyCandle.from_candle(c) for c in zero_vol_candles)
+    zero_out = strat.evaluate(sc_zero, _make_strategy_context(zero_vol_candles))
+    assert zero_out.signal == ResearchSignal.HOLD
+    assert zero_out.metadata["avg_volume_20"] == 0.0
+    assert zero_out.metadata["relative_volume_valid"] is False
+    assert "relative_volume" not in zero_out.metadata
+    assert "score" not in zero_out.metadata
+    assert "legacy_reason" not in zero_out.metadata
