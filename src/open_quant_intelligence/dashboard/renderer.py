@@ -23,24 +23,65 @@ def _tone_class(val: float | None) -> str:
     return "pos" if val >= 0.0 else "neg"
 
 
-def _svg_polyline(values: Sequence[float], width: int = 720, height: int = 160, stroke: str = "#10B981") -> str:
+def _cost_tone(val: float) -> str:
+    return "neg" if val > 0.0 else "muted"
+
+
+def _svg_polyline(
+    values: Sequence[float],
+    *,
+    stroke: str = "#10B981",
+    unit: str = "",
+    digits: int = 2,
+) -> str:
+    width = 720
+    height = 176
     if len(values) < 2:
         return '<p class="muted">Insufficient points for chart.</p>'
     min_v = min(values)
     max_v = max(values)
-    span = (max_v - min_v) if max_v > min_v else 1.0
-    pad = 10
-    usable_w = width - 2 * pad
-    usable_h = height - 2 * pad
+    is_flat = max_v == min_v
+    pad_l = 64
+    pad_r = 16
+    pad_t = 18
+    pad_b = 26
+    usable_w = width - pad_l - pad_r
+    usable_h = height - pad_t - pad_b
+
     pts: list[str] = []
     for idx, val in enumerate(values):
-        x = pad + (idx / (len(values) - 1)) * usable_w
-        y = pad + (1.0 - (val - min_v) / span) * usable_h
+        x = pad_l + (idx / (len(values) - 1)) * usable_w
+        if is_flat:
+            y = pad_t + usable_h * 0.5
+        else:
+            y = pad_t + (1.0 - (val - min_v) / (max_v - min_v)) * usable_h
         pts.append(f"{x:.1f},{y:.1f}")
+
+    mid_y = pad_t + usable_h * 0.5
+    bot_y = pad_t + usable_h
+    max_lbl = f"{max_v:.{digits}f}{unit}"
+    min_lbl = f"{min_v:.{digits}f}{unit}"
+    end_lbl = f"Latest: {values[-1]:.{digits}f}{unit}"
+    flat_note = " (flat)" if is_flat else ""
+
     return (
-        f'<svg viewBox="0 0 {width} {height}" width="100%" height="{height}" '
-        f'style="background:rgba(9,11,18,0.55);border-radius:12px;'
-        f'border:1px solid rgba(255,255,255,0.08);display:block;">'
+        f'<svg viewBox="0 0 {width} {height}" '
+        f'style="width:100%;height:auto;display:block;background:rgba(9,11,18,0.55);'
+        f'border-radius:12px;border:1px solid rgba(255,255,255,0.08);">'
+        f'<line x1="{pad_l}" y1="{pad_t}" x2="{width - pad_r}" y2="{pad_t}" '
+        f'stroke="rgba(255,255,255,0.08)" stroke-dasharray="3,3" />'
+        f'<line x1="{pad_l}" y1="{mid_y:.1f}" x2="{width - pad_r}" y2="{mid_y:.1f}" '
+        f'stroke="rgba(255,255,255,0.06)" stroke-dasharray="3,3" />'
+        f'<line x1="{pad_l}" y1="{bot_y}" x2="{width - pad_r}" y2="{bot_y}" '
+        f'stroke="rgba(255,255,255,0.12)" />'
+        f'<text x="{pad_l - 8}" y="{pad_t + 4}" text-anchor="end" fill="#94A3B8" '
+        f'font-size="11" font-family="ui-monospace,monospace">{html.escape(max_lbl)}</text>'
+        f'<text x="{pad_l - 8}" y="{bot_y + 4}" text-anchor="end" fill="#94A3B8" '
+        f'font-size="11" font-family="ui-monospace,monospace">{html.escape(min_lbl)}</text>'
+        f'<text x="{pad_l}" y="{height - 6}" fill="#71717A" font-size="10" '
+        f'font-family="ui-monospace,monospace">t=0</text>'
+        f'<text x="{width - pad_r}" y="{height - 6}" text-anchor="end" fill="#CBD5E1" '
+        f'font-size="10" font-family="ui-monospace,monospace">{html.escape(end_lbl + flat_note)}</text>'
         f'<polyline fill="none" stroke="{stroke}" stroke-width="2" points="{" ".join(pts)}" />'
         f"</svg>"
     )
@@ -50,7 +91,7 @@ def render_dashboard_html(
     bundle: ResearchBundle,
     comparisons: Sequence[ExperimentComparisonRow] = (),
 ) -> str:
-    """Render a read-only, Minimalist Institutional Bento HTML5 dashboard for an M0-M6 bundle."""
+    """Render a read-only, Glassmorphic HTML5 dashboard for an M0-M6 bundle."""
     m = bundle.metrics
     b = bundle.benchmark
     d = bundle.dataset
@@ -62,9 +103,9 @@ def render_dashboard_html(
     warnings_html = "".join(f"<li>{html.escape(w)}</li>" for w in m.validity_warnings) or "<li>None</li>"
 
     trades_rows = "".join(
-        f"<tr><td class='num'>{t.trade_id}</td>"
-        f"<td class='num'>{html.escape(t.entry_time.isoformat())}</td>"
-        f"<td class='num'>{html.escape(t.exit_time.isoformat())}</td>"
+        f"<tr><td>{t.trade_id}</td>"
+        f"<td><code>{html.escape(t.entry_time.isoformat())}</code></td>"
+        f"<td><code>{html.escape(t.exit_time.isoformat())}</code></td>"
         f"<td class='num'>{t.entry_price:.4f}</td>"
         f"<td class='num'>{t.exit_price:.4f}</td>"
         f"<td class='num'>{t.quantity:.6f}</td>"
@@ -92,11 +133,14 @@ def render_dashboard_html(
     if bundle.validation is not None:
         v = bundle.validation
         hr = v.holdout_result
+        isolated_ok = not hr.holdout_used_for_selection
+        iso_label = "ISOLATED (True)" if isolated_ok else "CONTAMINATED (False)"
+        iso_cls = "pos" if isolated_ok else "neg"
         sens_rows = "".join(
             f"<tr><td><code>{html.escape(p.config_fingerprint[:18])}...</code></td>"
             f"<td><code>{html.escape(json.dumps(p.params, sort_keys=True))}</code></td>"
             f"<td class='num {_tone_class(p.mean_test_return)}'>{_fmt_pct(p.mean_test_return)}</td>"
-            f"<td class='num neg'>{_fmt_pct(p.worst_test_drawdown)}</td>"
+            f"<td class='num {_cost_tone(p.worst_test_drawdown)}'>{_fmt_pct(p.worst_test_drawdown)}</td>"
             f"<td class='num'>{p.total_test_trades}</td>"
             f"<td class='num'>{p.selection_score:.4f}</td></tr>"
             for p in v.robustness.parameter_sensitivity
@@ -105,24 +149,26 @@ def render_dashboard_html(
         samp_items = "".join(f"<li>{html.escape(x)}</li>" for x in v.robustness.sample_size_warnings) or "<li>None</li>"
         val_section = f"""
         <div class="bento-4">
-          <div class="card"><div class="lbl">Holdout Isolation</div>
-            <div class="val pos">{hr.holdout_used_for_selection}</div></div>
-          <div class="card"><div class="lbl">Holdout Total Return</div>
+          <div class="card card-nested"><div class="lbl">Holdout Isolation</div>
+            <div class="val {iso_cls}" style="font-size:15px;">{iso_label}</div></div>
+          <div class="card card-nested"><div class="lbl">Holdout Total Return</div>
             <div class="val {_tone_class(hr.holdout_metrics.total_return)}">
               {_fmt_pct(hr.holdout_metrics.total_return)}</div></div>
-          <div class="card"><div class="lbl">Holdout Excess vs B&amp;H</div>
+          <div class="card card-nested"><div class="lbl">Holdout Excess vs B&amp;H</div>
             <div class="val {_tone_class(hr.benchmark_comparison.excess_total_return)}">
               {_fmt_pct(hr.benchmark_comparison.excess_total_return)}</div></div>
-          <div class="card"><div class="lbl">Positive Fold Ratio</div>
+          <div class="card card-nested"><div class="lbl">Positive Fold Ratio</div>
             <div class="val">{_fmt_pct(v.robustness.selected_positive_fold_ratio)}</div></div>
         </div>
         <div class="subhead">Parameter Sensitivity (Development Folds Only)</div>
-        <table><thead><tr><th>Config</th><th>Params</th><th class="num">Mean Test Ret</th>
-          <th class="num">Worst DD</th><th class="num">Trades</th><th class="num">Score</th></tr></thead>
-        <tbody>{sens_rows}</tbody></table>
-        <div class="bento-2" style="margin-top:10px;">
-          <div class="card"><div class="lbl">Sample Size Warnings</div><ul>{samp_items}</ul></div>
-          <div class="card"><div class="lbl">Methodology Limitations</div><ul>{lim_items}</ul></div>
+        <div class="table-wrap">
+          <table><thead><tr><th>Config</th><th>Params</th><th class="num">Mean Test Ret</th>
+            <th class="num">Worst DD</th><th class="num">Trades</th><th class="num">Score</th></tr></thead>
+          <tbody>{sens_rows}</tbody></table>
+        </div>
+        <div class="bento-2" style="margin-top:10px;margin-bottom:0;">
+          <div class="card card-nested"><div class="lbl">Sample Size Warnings</div><ul>{samp_items}</ul></div>
+          <div class="card card-nested"><div class="lbl">Methodology Limitations</div><ul>{lim_items}</ul></div>
         </div>
         """
 
@@ -131,7 +177,7 @@ def render_dashboard_html(
         f"<td><code>{html.escape(c.strategy_config_fingerprint[:18])}...</code></td>"
         f"<td class='num {_tone_class(c.total_return)}'>{_fmt_pct(c.total_return)}</td>"
         f"<td class='num'>{_fmt_num(c.sharpe_ratio, 3)}</td>"
-        f"<td class='num neg'>{_fmt_pct(c.max_drawdown)}</td>"
+        f"<td class='num {_cost_tone(c.max_drawdown)}'>{_fmt_pct(c.max_drawdown)}</td>"
         f"<td class='num'>{c.trade_count}</td>"
         f"<td class='num {_tone_class(c.excess_total_return_vs_bh)}'>{_fmt_pct(c.excess_total_return_vs_bh)}</td>"
         f"<td class='num {_tone_class(c.holdout_return)}'>{_fmt_pct(c.holdout_return)}</td></tr>"
@@ -177,24 +223,42 @@ def render_dashboard_html(
     font-size: 11px; font-weight: 600; letter-spacing: 0.05em;
   }}
   .bento-5 {{
-    display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+    display: grid; grid-template-columns: repeat(5, minmax(0, 1fr));
     gap: 10px; margin-bottom: 12px;
   }}
   .bento-4 {{
-    display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+    display: grid; grid-template-columns: repeat(4, minmax(0, 1fr));
     gap: 10px; margin-bottom: 12px;
   }}
   .bento-2 {{
-    display: grid; grid-template-columns: repeat(auto-fit, minmax(380px, 1fr));
+    display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 12px; margin-bottom: 12px;
   }}
+  @media (max-width: 1100px) {{
+    .bento-5 {{ grid-template-columns: repeat(2, minmax(0, 1fr)); }}
+    .bento-4 {{ grid-template-columns: repeat(2, minmax(0, 1fr)); }}
+    .bento-2 {{ grid-template-columns: 1fr; }}
+  }}
+  @media (max-width: 600px) {{
+    .bento-5, .bento-4 {{ grid-template-columns: 1fr; }}
+  }}
   .card {{
+    min-width: 0;
     background: rgba(17, 20, 30, 0.54);
     backdrop-filter: blur(16px) saturate(155%);
     -webkit-backdrop-filter: blur(16px) saturate(155%);
     border: 1px solid rgba(255, 255, 255, 0.11);
     box-shadow: 0 8px 28px rgba(0, 0, 0, 0.38), inset 0 1px 0 rgba(255, 255, 255, 0.07);
     border-radius: 16px; padding: 14px 16px;
+  }}
+  .card-nested {{
+    background: rgba(9, 11, 18, 0.52);
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    box-shadow: none;
+    border-radius: 12px;
+    padding: 12px 14px;
   }}
   .lbl {{
     font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em;
@@ -217,18 +281,22 @@ def render_dashboard_html(
     font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
     font-variant-numeric: tabular-nums;
   }}
+  .table-wrap {{ width: 100%; overflow-x: auto; }}
   table {{ width: 100%; border-collapse: collapse; font-size: 12px; }}
   th, td {{ border-bottom: 1px solid rgba(255, 255, 255, 0.08); padding: 7px 8px; text-align: left; }}
   th {{
     color: #94A3B8; font-weight: 600; text-transform: uppercase;
-    font-size: 10px; letter-spacing: 0.06em;
+    font-size: 10px; letter-spacing: 0.06em; white-space: nowrap;
   }}
   code {{
     color: #E4E4E7; background: rgba(9, 11, 18, 0.65); border: 1px solid rgba(255, 255, 255, 0.10);
-    padding: 1px 5px; border-radius: 6px; font-size: 11px;
+    padding: 1px 6px; border-radius: 6px; font-size: 11px;
     font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    display: inline-block; max-width: 100%; overflow-wrap: anywhere; word-break: break-word;
+    vertical-align: middle;
   }}
   ul {{ margin: 6px 0 0 18px; padding: 0; font-size: 12px; color: #D4D4D8; }}
+  li {{ margin-bottom: 4px; }}
   .warn-card {{
     background: rgba(244, 63, 94, 0.08);
     backdrop-filter: blur(16px) saturate(150%);
@@ -265,7 +333,8 @@ def render_dashboard_html(
     <div class="card"><div class="lbl">CAGR</div>
       <div class="val {_tone_class(m.cagr)}">{_fmt_pct(m.cagr)}</div></div>
     <div class="card"><div class="lbl">Max Drawdown</div>
-      <div class="val neg">{_fmt_pct(m.max_drawdown)} ({m.max_drawdown_duration_bars}b)</div></div>
+      <div class="val {_cost_tone(m.max_drawdown)}">
+        {_fmt_pct(m.max_drawdown)} ({m.max_drawdown_duration_bars}b)</div></div>
     <div class="card"><div class="lbl">Sharpe / Sortino</div>
       <div class="val">{_fmt_num(m.sharpe_ratio, 3)} / {_fmt_num(m.sortino_ratio, 3)}</div></div>
     <div class="card"><div class="lbl">Win Rate / Profit Factor</div>
@@ -273,7 +342,8 @@ def render_dashboard_html(
     <div class="card"><div class="lbl">Excess vs Buy &amp; Hold</div>
       <div class="val {_tone_class(b.excess_total_return)}">{_fmt_pct(b.excess_total_return)}</div></div>
     <div class="card"><div class="lbl">Friction (Fees + Slippage)</div>
-      <div class="val neg">{m.total_friction_cost:.2f} ({_fmt_pct(m.friction_drag_on_initial_cash)})</div></div>
+      <div class="val {_cost_tone(m.total_friction_cost)}">
+        {m.total_friction_cost:.2f} ({_fmt_pct(m.friction_drag_on_initial_cash)})</div></div>
     <div class="card"><div class="lbl">Trades / Open / Exposure</div>
       <div class="val">{m.trade_count} / {m.open_position_count} / {_fmt_pct(m.exposure_ratio)}</div></div>
   </div>
@@ -281,16 +351,20 @@ def render_dashboard_html(
   <div class="warn-card"><div class="lbl">Metric Validity Warnings</div><ul>{warnings_html}</ul></div>
 
   <div class="bento-2">
-    <div class="card"><div class="lbl">Equity Curve</div>{_svg_polyline(equity_vals, stroke="#10B981")}</div>
-    <div class="card"><div class="lbl">Drawdown (%)</div>{_svg_polyline(dd_vals, stroke="#F43F5E")}</div>
+    <div class="card"><div class="lbl">Equity Curve</div>
+      {_svg_polyline(equity_vals, stroke="#10B981", unit="", digits=2)}</div>
+    <div class="card"><div class="lbl">Drawdown (%)</div>
+      {_svg_polyline(dd_vals, stroke="#F43F5E", unit="%", digits=2)}</div>
   </div>
 
   <div class="card" style="margin-bottom:12px;">
     <div class="lbl">Closed Trade History</div>
-    <table><thead><tr><th class="num">ID</th><th class="num">Entry</th><th class="num">Exit</th>
-      <th class="num">Entry Px</th><th class="num">Exit Px</th><th class="num">Qty</th>
-      <th class="num">Net PnL</th><th class="num">Return</th><th class="num">Bars</th></tr></thead>
-    <tbody>{trades_rows}</tbody></table>
+    <div class="table-wrap">
+      <table><thead><tr><th>ID</th><th>Entry</th><th>Exit</th>
+        <th class="num">Entry Px</th><th class="num">Exit Px</th><th class="num">Qty</th>
+        <th class="num">Net PnL</th><th class="num">Return</th><th class="num">Bars</th></tr></thead>
+      <tbody>{trades_rows}</tbody></table>
+    </div>
   </div>
 
   <div class="card" style="margin-bottom:12px;">
@@ -303,10 +377,12 @@ def render_dashboard_html(
       <div class="lbl">Market Regimes &amp; ML Justification</div>
       <p style="font-size:12px;color:#A1A1AA;margin:4px 0 10px 0;">
         {html.escape(bundle.regimes.ml_justification_note)}</p>
-      <table><thead><tr><th>Regime</th><th class="num">Bars</th><th class="num">Share</th>
-        <th class="num">Mean Ret</th><th class="num">Cum Ret</th><th class="num">Trades</th>
-        <th class="num">Win Rate</th><th class="num">Net PnL</th></tr></thead>
-      <tbody>{regimes_rows}</tbody></table>
+      <div class="table-wrap">
+        <table><thead><tr><th>Regime</th><th class="num">Bars</th><th class="num">Share</th>
+          <th class="num">Mean Ret</th><th class="num">Cum Ret</th><th class="num">Trades</th>
+          <th class="num">Win Rate</th><th class="num">Net PnL</th></tr></thead>
+        <tbody>{regimes_rows}</tbody></table>
+      </div>
     </div>
     <div class="card">
       <div class="lbl">Provenance &amp; Reproducibility</div>
@@ -323,11 +399,13 @@ def render_dashboard_html(
 
   <div class="card">
     <div class="lbl">Experiment Comparison</div>
-    <table><thead><tr><th>Experiment</th><th>Strategy</th><th>Config</th>
-      <th class="num">Return</th><th class="num">Sharpe</th><th class="num">Max DD</th>
-      <th class="num">Trades</th><th class="num">Excess vs B&amp;H</th>
-      <th class="num">Holdout Ret</th></tr></thead>
-    <tbody>{comp_rows}</tbody></table>
+    <div class="table-wrap">
+      <table><thead><tr><th>Experiment</th><th>Strategy</th><th>Config</th>
+        <th class="num">Return</th><th class="num">Sharpe</th><th class="num">Max DD</th>
+        <th class="num">Trades</th><th class="num">Excess vs B&amp;H</th>
+        <th class="num">Holdout Ret</th></tr></thead>
+      <tbody>{comp_rows}</tbody></table>
+    </div>
   </div>
 </div>
 </body>
