@@ -10,12 +10,14 @@ import math
 from dataclasses import dataclass
 from typing import Sequence
 
+from open_quant_intelligence.domain.timeframe import SupportedTimeframe
 from open_quant_intelligence.strategy.contracts import (
     GapPolicy,
     InsufficientHistoryError,
     StrategyCandle,
     StrategyConfig,
     StrategyContext,
+    StrategyEvaluationError,
 )
 from open_quant_intelligence.strategy.signals import (
     MetadataScalar,
@@ -112,14 +114,18 @@ class V11BaselineStrategy:
 
     @property
     def gap_policy(self) -> GapPolicy:
-        return GapPolicy.STRICT_GAP_FREE
+        return GapPolicy.REJECT_INTERNAL_GAPS
 
     def evaluate(
         self,
         history: Sequence[StrategyCandle],
         context: StrategyContext,
     ) -> StrategyOutput:
-        """Evaluate causal candle prefix ending at history[-1] and emit LONG or HOLD."""
+        """Evaluate causal 1h candle prefix ending at history[-1] and emit LONG or HOLD."""
+        if context.timeframe != SupportedTimeframe.H1:
+            raise StrategyEvaluationError(
+                f"V11BaselineStrategy supports only SupportedTimeframe.H1 ('1h'), got: {context.timeframe.value!r}."
+            )
         if len(history) < self.minimum_history_candles:
             raise InsufficientHistoryError(
                 f"Available history count ({len(history)}) is strictly less than "
@@ -149,12 +155,6 @@ class V11BaselineStrategy:
         breakout_ok = latest.close > prior_high
         entry_ok = trend_ok and momentum_ok and volume_ok and breakout_ok
 
-        vol_score = min(30.0, max(0.0, (relative_volume - 1.0) * 10.0)) if relative_volume is not None else 0.0
-        rsi_score = min(25.0, max(0.0, rsi14 - 50.0))
-        trend_score = 25.0 if trend_ok else 0.0
-        breakout_score = 20.0 if breakout_ok else 0.0
-        score = min(100.0, vol_score + rsi_score + trend_score + breakout_score)
-
         metadata: dict[str, MetadataScalar] = {
             "ema20": ema20,
             "ema50": ema50,
@@ -166,13 +166,20 @@ class V11BaselineStrategy:
             "momentum_ok": momentum_ok,
             "volume_ok": volume_ok,
             "breakout_ok": breakout_ok,
-            "score": score,
         }
         if relative_volume is not None:
+            vol_score = min(30.0, max(0.0, (relative_volume - 1.0) * 10.0))
+            rsi_score = min(25.0, max(0.0, rsi14 - 50.0))
+            trend_score = 25.0 if trend_ok else 0.0
+            breakout_score = 20.0 if breakout_ok else 0.0
+            score = min(100.0, vol_score + rsi_score + trend_score + breakout_score)
             metadata["relative_volume"] = relative_volume
+            metadata["score"] = score
 
         signal = ResearchSignal.LONG if entry_ok else ResearchSignal.HOLD
-        reason_code = V11_LONG_REASON if entry_ok else ReasonCode.NO_CONDITION_MET
+        reason_code = ReasonCode.LONG_SIGNAL_GENERATED if entry_ok else ReasonCode.NO_CONDITION_MET
+        if entry_ok:
+            metadata["legacy_reason"] = V11_LONG_REASON
 
         return StrategyOutput(
             strategy_id=self.strategy_id,

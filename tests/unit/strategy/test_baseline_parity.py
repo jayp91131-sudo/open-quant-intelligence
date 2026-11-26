@@ -23,6 +23,7 @@ from open_quant_intelligence.strategy import (
     StrategyCandle,
     StrategyContext,
     StrategyDataGapError,
+    StrategyEvaluationError,
     StrategyEvaluator,
     V11BaselineConfig,
     V11BaselineStrategy,
@@ -128,14 +129,16 @@ def test_gp_ind_01_02_ema_and_rsi_golden_parity(tmp_path: Path) -> None:
     assert dec.metadata["rsi14"] == 100.0
     assert dec.signal == ResearchSignal.HOLD
 
-    # Non-trivial alternating series matching exact hard-coded Pandas EWM RSI
+    # Non-trivial alternating series matching exact hard-coded Pandas EWM RSI and V1.1 score
     alt_closes = [100.0 + (2.0 if i % 3 != 0 else -1.0) + i * 0.2 for i in range(59)] + [125.0]
     alt_candles = _build_candles(alt_closes, volumes=volumes)
     _, _, alt_ctx = commit_and_build_context(tmp_path / "alt", alt_candles)
     alt_dec = StrategyEvaluator.evaluate_at(alt_candles, target_index=59, context=alt_ctx, strategy=strat)
     assert math.isclose(float(alt_dec.metadata["rsi14"]), 69.72802247676898, rel_tol=1e-9, abs_tol=1e-12)
+    assert math.isclose(float(alt_dec.metadata["score"]), 79.72802247676898, rel_tol=1e-9, abs_tol=1e-12)
     assert alt_dec.signal == ResearchSignal.LONG
-    assert alt_dec.reason_code == V11_LONG_REASON
+    assert alt_dec.reason_code == ReasonCode.LONG_SIGNAL_GENERATED
+    assert alt_dec.metadata["legacy_reason"] == V11_LONG_REASON
 
 
 def test_gp_ind_03_04_05_06_rsi_edge_cases() -> None:
@@ -170,7 +173,7 @@ def test_gp_ind_07_08_09_volume_and_breakout_exclusions(tmp_path: Path) -> None:
     assert dec.metadata["prior_high"] < 140.0
     assert dec.signal == ResearchSignal.LONG
 
-    # GP-IND-09: zero avg_volume_20 -> invalid relative_volume, no NaN in metadata, emits HOLD
+    # GP-IND-09: zero avg_volume_20 -> invalid relative_volume & score omitted, emits HOLD
     zero_vols = [0.0] * 59 + [200.0]
     zero_candles = _build_candles(alt_closes, highs=highs, volumes=zero_vols)
     _, _, zero_ctx = commit_and_build_context(tmp_path / "zero", zero_candles)
@@ -180,8 +183,8 @@ def test_gp_ind_07_08_09_volume_and_breakout_exclusions(tmp_path: Path) -> None:
     assert zero_dec.metadata["avg_volume_20"] == 0.0
     assert zero_dec.metadata["relative_volume_valid"] is False
     assert "relative_volume" not in zero_dec.metadata
+    assert "score" not in zero_dec.metadata
     assert zero_dec.metadata["volume_ok"] is False
-    assert math.isfinite(float(zero_dec.metadata["score"]))
     assert zero_dec.signal == ResearchSignal.HOLD
     assert zero_dec.reason_code == ReasonCode.NO_CONDITION_MET
 
@@ -309,7 +312,8 @@ def test_gp_cau_01_to_05_causality_integrity_and_provenance(tmp_path: Path) -> N
 
     # GP-CAU-01 & GP-CAU-02: exact invariance at index 59 despite wild future candle 60
     assert dec_1.signal == dec_2.signal == ResearchSignal.LONG
-    assert dec_1.reason_code == dec_2.reason_code == V11_LONG_REASON
+    assert dec_1.reason_code == dec_2.reason_code == ReasonCode.LONG_SIGNAL_GENERATED
+    assert dec_1.metadata["legacy_reason"] == V11_LONG_REASON
     assert dec_1.metadata == dec_2.metadata
     # GP-CAU-05: decision timestamp & catalog provenance
     assert dec_1.decision_time == prefix_60[-1].close_time
@@ -367,9 +371,19 @@ def test_gp_cau_01_to_05_causality_integrity_and_provenance(tmp_path: Path) -> N
         since_dt=gapped[0].open_time,
         until_dt=gapped[-1].close_time,
     )
-    assert strat.gap_policy == GapPolicy.STRICT_GAP_FREE
+    assert strat.gap_policy == GapPolicy.REJECT_INTERNAL_GAPS
     with pytest.raises(StrategyDataGapError):
         StrategyEvaluator.evaluate_at(gapped, target_index=59, context=gap_ctx, strategy=strat)
+
+    # Leading gap before first candle is permitted under REJECT_INTERNAL_GAPS
+    _, _, leading_ctx = commit_and_build_context(
+        tmp_path / "leading_gap",
+        prefix_60,
+        since_dt=prefix_60[0].open_time - timedelta(hours=2),
+        until_dt=prefix_60[-1].close_time,
+    )
+    leading_dec = StrategyEvaluator.evaluate_at(prefix_60, target_index=59, context=leading_ctx, strategy=strat)
+    assert leading_dec.signal == ResearchSignal.LONG
 
     # GP-CAU-04: Parameter isolation (increasing volume_multiple=3.0 flips LONG -> HOLD)
     strict_vol_strat = V11BaselineStrategy(V11BaselineConfig(volume_multiple=3.0))
@@ -377,3 +391,44 @@ def test_gp_cau_01_to_05_causality_integrity_and_provenance(tmp_path: Path) -> N
     assert dec_strict.metadata["volume_ok"] is False
     assert dec_strict.signal == ResearchSignal.HOLD
     assert dec_strict.metadata["score"] == dec_1.metadata["score"]
+
+
+@pytest.mark.parametrize(
+    "bad_tf",
+    [
+        SupportedTimeframe.M15,
+        SupportedTimeframe.H4,
+        SupportedTimeframe.D1,
+    ],
+)
+def test_v11_rejects_non_h1_timeframes(tmp_path: Path, bad_tf: SupportedTimeframe) -> None:
+    """Verify V11BaselineStrategy explicitly rejects non-1h timeframes instead of returning HOLD."""
+    alt_closes = [100.0 + (2.0 if i % 3 != 0 else -1.0) + i * 0.2 for i in range(59)] + [125.0]
+    step_hours = 4 if bad_tf == SupportedTimeframe.H4 else (24 if bad_tf == SupportedTimeframe.D1 else 0)
+    step = timedelta(hours=step_hours) if step_hours else timedelta(minutes=15)
+
+    candles: list[Candle] = []
+    for idx, close_val in enumerate(alt_closes):
+        op_time = _EPOCH + step * idx
+        cl_time = op_time + step
+        open_val = alt_closes[idx - 1] if idx > 0 else close_val
+        candles.append(
+            Candle(
+                exchange_id="binance",
+                market_type="spot",
+                symbol="BTC/USDT",
+                timeframe=bad_tf.value,
+                open_time=op_time,
+                close_time=cl_time,
+                open=open_val,
+                high=max(open_val, close_val) + 1.0,
+                low=max(0.01, min(open_val, close_val) - 1.0),
+                close=close_val,
+                base_volume=250.0 if idx == 59 else 100.0,
+                is_closed=True,
+            )
+        )
+
+    _, _, ctx = commit_and_build_context(tmp_path, candles, timeframe=bad_tf)
+    with pytest.raises(StrategyEvaluationError, match="supports only SupportedTimeframe.H1"):
+        StrategyEvaluator.evaluate_at(candles, target_index=59, context=ctx, strategy=V11BaselineStrategy())
