@@ -10,20 +10,26 @@ from open_quant_intelligence.dashboard.contracts import ExperimentComparisonRow,
 
 
 def _fmt_pct(val: float | None) -> str:
-    return f"{val * 100.0:.2f}%" if val is not None else "N/A (undefined)"
+    return f"{val * 100.0:.2f}%" if val is not None else "N/A"
 
 
 def _fmt_num(val: float | None, digits: int = 4) -> str:
-    return f"{val:.{digits}f}" if val is not None else "N/A (undefined)"
+    return f"{val:.{digits}f}" if val is not None else "N/A"
 
 
-def _svg_polyline(values: Sequence[float], width: int = 720, height: int = 180, stroke: str = "#2563eb") -> str:
+def _tone_class(val: float | None) -> str:
+    if val is None:
+        return "muted"
+    return "pos" if val >= 0.0 else "neg"
+
+
+def _svg_polyline(values: Sequence[float], width: int = 720, height: int = 160, stroke: str = "#10B981") -> str:
     if len(values) < 2:
-        return "<p>Insufficient points for chart.</p>"
+        return '<p class="muted">Insufficient points for chart.</p>'
     min_v = min(values)
     max_v = max(values)
     span = (max_v - min_v) if max_v > min_v else 1.0
-    pad = 12
+    pad = 10
     usable_w = width - 2 * pad
     usable_h = height - 2 * pad
     pts: list[str] = []
@@ -33,8 +39,8 @@ def _svg_polyline(values: Sequence[float], width: int = 720, height: int = 180, 
         pts.append(f"{x:.1f},{y:.1f}")
     return (
         f'<svg viewBox="0 0 {width} {height}" width="100%" height="{height}" '
-        f'style="background:#0f172a;border-radius:8px;border:1px solid #1e293b;">'
-        f'<polyline fill="none" stroke="{stroke}" stroke-width="2" points="{" ".join(pts)}" />'
+        f'style="background:#09090B;border-radius:10px;border:1px solid #222228;display:block;">'
+        f'<polyline fill="none" stroke="{stroke}" stroke-width="1.75" points="{" ".join(pts)}" />'
         f"</svg>"
     )
 
@@ -43,7 +49,7 @@ def render_dashboard_html(
     bundle: ResearchBundle,
     comparisons: Sequence[ExperimentComparisonRow] = (),
 ) -> str:
-    """Render a read-only, self-contained HTML5 research dashboard for an M0-M6 bundle."""
+    """Render a read-only, Minimalist Institutional Bento HTML5 dashboard for an M0-M6 bundle."""
     m = bundle.metrics
     b = bundle.benchmark
     d = bundle.dataset
@@ -55,145 +61,254 @@ def render_dashboard_html(
     warnings_html = "".join(f"<li>{html.escape(w)}</li>" for w in m.validity_warnings) or "<li>None</li>"
 
     trades_rows = "".join(
-        f"<tr><td>{t.trade_id}</td><td>{html.escape(t.entry_time.isoformat())}</td>"
-        f"<td>{html.escape(t.exit_time.isoformat())}</td><td>{t.entry_price:.4f}</td>"
-        f"<td>{t.exit_price:.4f}</td><td>{t.quantity:.6f}</td><td>{t.net_pnl:.2f}</td>"
-        f"<td>{_fmt_pct(t.return_pct)}</td><td>{t.holding_bars}</td></tr>"
+        f"<tr><td class='num'>{t.trade_id}</td>"
+        f"<td class='num'>{html.escape(t.entry_time.isoformat())}</td>"
+        f"<td class='num'>{html.escape(t.exit_time.isoformat())}</td>"
+        f"<td class='num'>{t.entry_price:.4f}</td>"
+        f"<td class='num'>{t.exit_price:.4f}</td>"
+        f"<td class='num'>{t.quantity:.6f}</td>"
+        f"<td class='num {_tone_class(t.net_pnl)}'>{t.net_pnl:.2f}</td>"
+        f"<td class='num {_tone_class(t.return_pct)}'>{_fmt_pct(t.return_pct)}</td>"
+        f"<td class='num'>{t.holding_bars}</td></tr>"
         for t in sim.closed_trades
     )
     if not trades_rows:
-        trades_rows = '<tr><td colspan="9">No closed round-trip trades in window.</td></tr>'
+        trades_rows = '<tr><td colspan="9" class="muted">No closed round-trip trades in window.</td></tr>'
 
     regimes_rows = "".join(
-        f"<tr><td>{html.escape(r.regime.value)}</td><td>{r.bar_count}</td>"
-        f"<td>{_fmt_pct(r.bar_share)}</td><td>{_fmt_pct(r.mean_bar_return)}</td>"
-        f"<td>{_fmt_pct(r.cumulative_bar_return)}</td><td>{r.trade_count}</td>"
-        f"<td>{_fmt_pct(r.trade_win_rate)}</td><td>{r.total_trade_net_pnl:.2f}</td></tr>"
+        f"<tr><td>{html.escape(r.regime.value)}</td>"
+        f"<td class='num'>{r.bar_count}</td>"
+        f"<td class='num'>{_fmt_pct(r.bar_share)}</td>"
+        f"<td class='num {_tone_class(r.mean_bar_return)}'>{_fmt_pct(r.mean_bar_return)}</td>"
+        f"<td class='num {_tone_class(r.cumulative_bar_return)}'>{_fmt_pct(r.cumulative_bar_return)}</td>"
+        f"<td class='num'>{r.trade_count}</td>"
+        f"<td class='num'>{_fmt_pct(r.trade_win_rate)}</td>"
+        f"<td class='num {_tone_class(r.total_trade_net_pnl)}'>{r.total_trade_net_pnl:.2f}</td></tr>"
         for r in bundle.regimes.breakdowns
     )
 
-    val_section = "<p>Walk-forward &amp; holdout validation not executed for this bundle.</p>"
+    val_section = '<p class="muted">Walk-forward &amp; holdout validation not executed for this bundle.</p>'
     if bundle.validation is not None:
         v = bundle.validation
         hr = v.holdout_result
         sens_rows = "".join(
             f"<tr><td><code>{html.escape(p.config_fingerprint[:18])}...</code></td>"
             f"<td><code>{html.escape(json.dumps(p.params, sort_keys=True))}</code></td>"
-            f"<td>{_fmt_pct(p.mean_test_return)}</td><td>{_fmt_pct(p.worst_test_drawdown)}</td>"
-            f"<td>{p.total_test_trades}</td><td>{p.selection_score:.4f}</td></tr>"
+            f"<td class='num {_tone_class(p.mean_test_return)}'>{_fmt_pct(p.mean_test_return)}</td>"
+            f"<td class='num neg'>{_fmt_pct(p.worst_test_drawdown)}</td>"
+            f"<td class='num'>{p.total_test_trades}</td>"
+            f"<td class='num'>{p.selection_score:.4f}</td></tr>"
             for p in v.robustness.parameter_sensitivity
         )
         lim_items = "".join(f"<li>{html.escape(x)}</li>" for x in v.robustness.methodology_limitations)
         samp_items = "".join(f"<li>{html.escape(x)}</li>" for x in v.robustness.sample_size_warnings) or "<li>None</li>"
         val_section = f"""
-        <div class="grid">
-          <div class="card"><h4>Holdout Isolation</h4>
-            <p>Used for selection: <strong>{hr.holdout_used_for_selection}</strong></p></div>
-          <div class="card"><h4>Holdout Total Return</h4>
-            <p>{_fmt_pct(hr.holdout_metrics.total_return)}</p></div>
-          <div class="card"><h4>Holdout Excess vs B&amp;H</h4>
-            <p>{_fmt_pct(hr.benchmark_comparison.excess_total_return)}</p></div>
-          <div class="card"><h4>Positive Fold Ratio</h4>
-            <p>{_fmt_pct(v.robustness.selected_positive_fold_ratio)}</p></div>
+        <div class="bento-4">
+          <div class="card"><div class="lbl">Holdout Isolation</div>
+            <div class="val pos">{hr.holdout_used_for_selection}</div></div>
+          <div class="card"><div class="lbl">Holdout Total Return</div>
+            <div class="val {_tone_class(hr.holdout_metrics.total_return)}">
+              {_fmt_pct(hr.holdout_metrics.total_return)}</div></div>
+          <div class="card"><div class="lbl">Holdout Excess vs B&amp;H</div>
+            <div class="val {_tone_class(hr.benchmark_comparison.excess_total_return)}">
+              {_fmt_pct(hr.benchmark_comparison.excess_total_return)}</div></div>
+          <div class="card"><div class="lbl">Positive Fold Ratio</div>
+            <div class="val">{_fmt_pct(v.robustness.selected_positive_fold_ratio)}</div></div>
         </div>
-        <h4>Parameter Sensitivity (Development Folds Only)</h4>
-        <table><thead><tr><th>Config</th><th>Params</th><th>Mean Test Return</th>
-          <th>Worst DD</th><th>Trades</th><th>Score</th></tr></thead>
+        <div class="subhead">Parameter Sensitivity (Development Folds Only)</div>
+        <table><thead><tr><th>Config</th><th>Params</th><th class="num">Mean Test Ret</th>
+          <th class="num">Worst DD</th><th class="num">Trades</th><th class="num">Score</th></tr></thead>
         <tbody>{sens_rows}</tbody></table>
-        <h4>Sample Size Warnings</h4><ul>{samp_items}</ul>
-        <h4>Methodology Limitations</h4><ul>{lim_items}</ul>
+        <div class="bento-2" style="margin-top:10px;">
+          <div class="card"><div class="lbl">Sample Size Warnings</div><ul>{samp_items}</ul></div>
+          <div class="card"><div class="lbl">Methodology Limitations</div><ul>{lim_items}</ul></div>
+        </div>
         """
 
     comp_rows = "".join(
         f"<tr><td>{html.escape(c.experiment_label)}</td><td>{html.escape(c.strategy_id)}</td>"
         f"<td><code>{html.escape(c.strategy_config_fingerprint[:18])}...</code></td>"
-        f"<td>{_fmt_pct(c.total_return)}</td><td>{_fmt_num(c.sharpe_ratio, 3)}</td>"
-        f"<td>{_fmt_pct(c.max_drawdown)}</td><td>{c.trade_count}</td>"
-        f"<td>{_fmt_pct(c.excess_total_return_vs_bh)}</td><td>{_fmt_pct(c.holdout_return)}</td></tr>"
+        f"<td class='num {_tone_class(c.total_return)}'>{_fmt_pct(c.total_return)}</td>"
+        f"<td class='num'>{_fmt_num(c.sharpe_ratio, 3)}</td>"
+        f"<td class='num neg'>{_fmt_pct(c.max_drawdown)}</td>"
+        f"<td class='num'>{c.trade_count}</td>"
+        f"<td class='num {_tone_class(c.excess_total_return_vs_bh)}'>{_fmt_pct(c.excess_total_return_vs_bh)}</td>"
+        f"<td class='num {_tone_class(c.holdout_return)}'>{_fmt_pct(c.holdout_return)}</td></tr>"
         for c in comparisons
     )
     if not comp_rows:
-        comp_rows = '<tr><td colspan="9">Single experiment loaded.</td></tr>'
+        comp_rows = '<tr><td colspan="9" class="muted">Single experiment loaded.</td></tr>'
 
     return f"""<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>OQI V2 Research Dashboard — {html.escape(bundle.experiment_label)}</title>
 <style>
-  body {{ font-family: system-ui, -apple-system, sans-serif;
-    background: #020617; color: #e2e8f0; margin: 0; padding: 24px; }}
-  h1, h2, h3, h4 {{ color: #f8fafc; }}
-  .badge {{ display: inline-block; background: #1e293b; color: #38bdf8;
-    padding: 4px 10px; border-radius: 999px; font-size: 12px; }}
-  .grid {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; margin: 12px 0; }}
-  .card {{ background: #0f172a; border: 1px solid #1e293b; border-radius: 8px; padding: 12px; }}
-  table {{ width: 100%; border-collapse: collapse; margin: 12px 0; font-size: 13px; }}
-  th, td {{ border: 1px solid #1e293b; padding: 8px; text-align: left; }}
-  th {{ background: #0f172a; color: #94a3b8; }}
-  code {{ color: #7dd3fc; }}
-  .warn {{ background: #451a03; border: 1px solid #92400e; border-radius: 8px; padding: 12px; margin: 12px 0; }}
+  *, *::before, *::after {{ box-sizing: border-box; }}
+  body {{
+    font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", sans-serif;
+    background: #09090B; color: #F4F4F5; margin: 0; padding: 20px; line-height: 1.45;
+  }}
+  .wrap {{ max-width: 1440px; margin: 0 auto; }}
+  .topbar {{
+    display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center;
+    gap: 12px; padding: 14px 16px; background: #111114;
+    border: 1px solid #222228; border-radius: 12px; margin-bottom: 12px;
+  }}
+  .title {{ font-size: 16px; font-weight: 600; letter-spacing: -0.01em; margin: 0; }}
+  .meta {{ font-size: 12px; color: #A1A1AA; margin-top: 4px; }}
+  .badge {{
+    display: inline-block; background: #111114; color: #10B981;
+    border: 1px solid #222228; padding: 4px 10px; border-radius: 8px;
+    font-size: 11px; font-weight: 600; letter-spacing: 0.05em;
+  }}
+  .bento-5 {{
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+    gap: 10px; margin-bottom: 12px;
+  }}
+  .bento-4 {{
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+    gap: 10px; margin-bottom: 12px;
+  }}
+  .bento-2 {{
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(380px, 1fr));
+    gap: 12px; margin-bottom: 12px;
+  }}
+  .card {{
+    background: #111114; border: 1px solid #222228; border-radius: 12px; padding: 14px 16px;
+  }}
+  .lbl {{
+    font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em;
+    color: #71717A; margin-bottom: 6px; font-weight: 600;
+  }}
+  .val {{
+    font-size: 18px; font-weight: 600;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    font-variant-numeric: tabular-nums;
+  }}
+  .subhead {{
+    font-size: 12px; font-weight: 600; text-transform: uppercase;
+    letter-spacing: 0.06em; color: #A1A1AA; margin: 14px 0 8px 0;
+  }}
+  .pos {{ color: #10B981; }}
+  .neg {{ color: #F43F5E; }}
+  .muted {{ color: #71717A; }}
+  .num {{
+    text-align: right;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    font-variant-numeric: tabular-nums;
+  }}
+  table {{ width: 100%; border-collapse: collapse; font-size: 12px; }}
+  th, td {{ border-bottom: 1px solid #222228; padding: 7px 8px; text-align: left; }}
+  th {{
+    color: #71717A; font-weight: 600; text-transform: uppercase;
+    font-size: 10px; letter-spacing: 0.06em;
+  }}
+  code {{
+    color: #E4E4E7; background: #09090B; border: 1px solid #222228;
+    padding: 1px 5px; border-radius: 6px; font-size: 11px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  }}
+  ul {{ margin: 6px 0 0 18px; padding: 0; font-size: 12px; color: #D4D4D8; }}
+  .warn-card {{
+    background: #111114; border: 1px solid #F43F5E; border-radius: 12px;
+    padding: 12px 16px; margin-bottom: 12px;
+  }}
+  .warn-card .lbl {{ color: #F43F5E; }}
 </style>
 </head>
 <body>
-  <span class="badge">READ-ONLY RESEARCH INTERFACE (NO LIVE EXECUTION)</span>
-  <h1>OQI V2 Research Dashboard — {html.escape(bundle.experiment_label)}</h1>
-  <p>Dataset: <code>{html.escape(d.dataset_identity)}</code> |
-    Snapshot: <code>{html.escape(d.snapshot_id)}</code> |
-    Integrity Gaps: <strong>{d.gap_count}</strong> ({d.record_count}/{d.expected_records} records)</p>
-
-  <h2>1. Performance &amp; Benchmark Summary</h2>
-  <div class="grid">
-    <div class="card"><h4>Total Return (MTM)</h4><p>{_fmt_pct(m.total_return)}</p></div>
-    <div class="card"><h4>Realized PnL / Return</h4><p>{m.realized_pnl:.2f} ({_fmt_pct(m.realized_return)})</p></div>
-    <div class="card"><h4>Unrealized PnL</h4><p>{m.unrealized_pnl:.2f}</p></div>
-    <div class="card"><h4>CAGR</h4><p>{_fmt_pct(m.cagr)}</p></div>
-    <div class="card"><h4>Max Drawdown</h4><p>{_fmt_pct(m.max_drawdown)} ({m.max_drawdown_duration_bars} bars)</p></div>
-    <div class="card"><h4>Sharpe / Sortino</h4>
-      <p>{_fmt_num(m.sharpe_ratio, 3)} / {_fmt_num(m.sortino_ratio, 3)}</p></div>
-    <div class="card"><h4>Win Rate / Profit Factor</h4>
-      <p>{_fmt_pct(m.win_rate)} / {_fmt_num(m.profit_factor, 3)}</p></div>
-    <div class="card"><h4>Excess vs Buy &amp; Hold</h4><p>{_fmt_pct(b.excess_total_return)}</p></div>
-    <div class="card"><h4>Friction Cost (Fees + Slippage)</h4>
-      <p>{m.total_friction_cost:.2f} ({_fmt_pct(m.friction_drag_on_initial_cash)})</p></div>
-    <div class="card"><h4>Trades / Open / Exposure</h4>
-      <p>{m.trade_count} / {m.open_position_count} / {_fmt_pct(m.exposure_ratio)}</p></div>
+<div class="wrap">
+  <div class="topbar">
+    <div>
+      <h1 class="title">OQI V2 Research Dashboard — {html.escape(bundle.experiment_label)}</h1>
+      <div class="meta">
+        Dataset <code>{html.escape(d.dataset_identity)}</code> &middot;
+        Snapshot <code>{html.escape(d.snapshot_id)}</code> &middot;
+        Integrity Gaps: <span class="num {"pos" if d.gap_count == 0 else "neg"}">{d.gap_count}</span>
+        (<span class="num">{d.record_count}/{d.expected_records}</span> bars)
+      </div>
+    </div>
+    <span class="badge">READ-ONLY RESEARCH INTERFACE (NO LIVE EXECUTION)</span>
   </div>
-  <div class="warn"><strong>Metric Validity Warnings:</strong><ul>{warnings_html}</ul></div>
 
-  <h2>2. Equity Curve &amp; Drawdown</h2>
-  <h4>Equity Curve</h4>{_svg_polyline(equity_vals, stroke="#22c55e")}
-  <h4>Drawdown (%)</h4>{_svg_polyline(dd_vals, stroke="#ef4444")}
+  <div class="bento-5">
+    <div class="card"><div class="lbl">Total Return (MTM)</div>
+      <div class="val {_tone_class(m.total_return)}">{_fmt_pct(m.total_return)}</div></div>
+    <div class="card"><div class="lbl">Realized PnL / Return</div>
+      <div class="val {_tone_class(m.realized_pnl)}">{m.realized_pnl:.2f} ({_fmt_pct(m.realized_return)})</div></div>
+    <div class="card"><div class="lbl">Unrealized PnL</div>
+      <div class="val {_tone_class(m.unrealized_pnl)}">{m.unrealized_pnl:.2f}</div></div>
+    <div class="card"><div class="lbl">CAGR</div>
+      <div class="val {_tone_class(m.cagr)}">{_fmt_pct(m.cagr)}</div></div>
+    <div class="card"><div class="lbl">Max Drawdown</div>
+      <div class="val neg">{_fmt_pct(m.max_drawdown)} ({m.max_drawdown_duration_bars}b)</div></div>
+    <div class="card"><div class="lbl">Sharpe / Sortino</div>
+      <div class="val">{_fmt_num(m.sharpe_ratio, 3)} / {_fmt_num(m.sortino_ratio, 3)}</div></div>
+    <div class="card"><div class="lbl">Win Rate / Profit Factor</div>
+      <div class="val">{_fmt_pct(m.win_rate)} / {_fmt_num(m.profit_factor, 3)}</div></div>
+    <div class="card"><div class="lbl">Excess vs Buy &amp; Hold</div>
+      <div class="val {_tone_class(b.excess_total_return)}">{_fmt_pct(b.excess_total_return)}</div></div>
+    <div class="card"><div class="lbl">Friction (Fees + Slippage)</div>
+      <div class="val neg">{m.total_friction_cost:.2f} ({_fmt_pct(m.friction_drag_on_initial_cash)})</div></div>
+    <div class="card"><div class="lbl">Trades / Open / Exposure</div>
+      <div class="val">{m.trade_count} / {m.open_position_count} / {_fmt_pct(m.exposure_ratio)}</div></div>
+  </div>
 
-  <h2>3. Closed Trade History</h2>
-  <table><thead><tr><th>ID</th><th>Entry</th><th>Exit</th><th>Entry Px</th>
-    <th>Exit Px</th><th>Qty</th><th>Net PnL</th><th>Return</th><th>Bars</th></tr></thead>
-  <tbody>{trades_rows}</tbody></table>
+  <div class="warn-card"><div class="lbl">Metric Validity Warnings</div><ul>{warnings_html}</ul></div>
 
-  <h2>4. Walk-Forward, Holdout &amp; Sensitivity</h2>
-  {val_section}
+  <div class="bento-2">
+    <div class="card"><div class="lbl">Equity Curve</div>{_svg_polyline(equity_vals, stroke="#10B981")}</div>
+    <div class="card"><div class="lbl">Drawdown (%)</div>{_svg_polyline(dd_vals, stroke="#F43F5E")}</div>
+  </div>
 
-  <h2>5. Market Regimes &amp; ML Justification</h2>
-  <p><em>{html.escape(bundle.regimes.ml_justification_note)}</em></p>
-  <table><thead><tr><th>Regime</th><th>Bars</th><th>Share</th><th>Mean Bar Ret</th>
-    <th>Cum Ret</th><th>Trades</th><th>Win Rate</th><th>Net PnL</th></tr></thead>
-  <tbody>{regimes_rows}</tbody></table>
+  <div class="card" style="margin-bottom:12px;">
+    <div class="lbl">Closed Trade History</div>
+    <table><thead><tr><th class="num">ID</th><th class="num">Entry</th><th class="num">Exit</th>
+      <th class="num">Entry Px</th><th class="num">Exit Px</th><th class="num">Qty</th>
+      <th class="num">Net PnL</th><th class="num">Return</th><th class="num">Bars</th></tr></thead>
+    <tbody>{trades_rows}</tbody></table>
+  </div>
 
-  <h2>6. Experiment Comparison</h2>
-  <table><thead><tr><th>Experiment</th><th>Strategy</th><th>Config</th><th>Return</th>
-    <th>Sharpe</th><th>Max DD</th><th>Trades</th><th>Excess vs B&amp;H</th>
-    <th>Holdout Ret</th></tr></thead>
-  <tbody>{comp_rows}</tbody></table>
+  <div class="card" style="margin-bottom:12px;">
+    <div class="lbl">Walk-Forward, Holdout &amp; Sensitivity</div>
+    {val_section}
+  </div>
 
-  <h2>7. Provenance &amp; Reproducibility</h2>
-  <ul>
-    <li>Dataset Content Fingerprint: <code>{html.escape(sim.dataset_content_fingerprint)}</code></li>
-    <li>Strategy ID &amp; Version: <code>{html.escape(sim.strategy_id)}</code> v{html.escape(sim.strategy_version)}</li>
-    <li>Strategy Config Fingerprint: <code>{html.escape(sim.strategy_config_fingerprint)}</code></li>
-    <li>Strategy Params: <code>{html.escape(json.dumps(bundle.strategy_params, sort_keys=True))}</code></li>
-    <li>Simulation Config Fingerprint: <code>{html.escape(sim.simulation_config_fingerprint)}</code></li>
-    <li>Regime Config Fingerprint: <code>{html.escape(bundle.regimes.regime_config_fingerprint)}</code></li>
-  </ul>
+  <div class="bento-2">
+    <div class="card">
+      <div class="lbl">Market Regimes &amp; ML Justification</div>
+      <p style="font-size:12px;color:#A1A1AA;margin:4px 0 10px 0;">
+        {html.escape(bundle.regimes.ml_justification_note)}</p>
+      <table><thead><tr><th>Regime</th><th class="num">Bars</th><th class="num">Share</th>
+        <th class="num">Mean Ret</th><th class="num">Cum Ret</th><th class="num">Trades</th>
+        <th class="num">Win Rate</th><th class="num">Net PnL</th></tr></thead>
+      <tbody>{regimes_rows}</tbody></table>
+    </div>
+    <div class="card">
+      <div class="lbl">Provenance &amp; Reproducibility</div>
+      <ul>
+        <li>Dataset Fingerprint: <code>{html.escape(sim.dataset_content_fingerprint)}</code></li>
+        <li>Strategy: <code>{html.escape(sim.strategy_id)}</code> v{html.escape(sim.strategy_version)}</li>
+        <li>Strategy Config: <code>{html.escape(sim.strategy_config_fingerprint)}</code></li>
+        <li>Strategy Params: <code>{html.escape(json.dumps(bundle.strategy_params, sort_keys=True))}</code></li>
+        <li>Simulation Config: <code>{html.escape(sim.simulation_config_fingerprint)}</code></li>
+        <li>Regime Config: <code>{html.escape(bundle.regimes.regime_config_fingerprint)}</code></li>
+      </ul>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="lbl">Experiment Comparison</div>
+    <table><thead><tr><th>Experiment</th><th>Strategy</th><th>Config</th>
+      <th class="num">Return</th><th class="num">Sharpe</th><th class="num">Max DD</th>
+      <th class="num">Trades</th><th class="num">Excess vs B&amp;H</th>
+      <th class="num">Holdout Ret</th></tr></thead>
+    <tbody>{comp_rows}</tbody></table>
+  </div>
+</div>
 </body>
 </html>
 """
