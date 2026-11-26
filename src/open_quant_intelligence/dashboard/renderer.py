@@ -39,8 +39,9 @@ def _svg_polyline(values: Sequence[float], width: int = 720, height: int = 160, 
         pts.append(f"{x:.1f},{y:.1f}")
     return (
         f'<svg viewBox="0 0 {width} {height}" width="100%" height="{height}" '
-        f'style="background:#09090B;border-radius:10px;border:1px solid #222228;display:block;">'
-        f'<polyline fill="none" stroke="{stroke}" stroke-width="1.75" points="{" ".join(pts)}" />'
+        f'style="background:rgba(9,11,18,0.55);border-radius:12px;'
+        f'border:1px solid rgba(255,255,255,0.08);display:block;">'
+        f'<polyline fill="none" stroke="{stroke}" stroke-width="2" points="{" ".join(pts)}" />'
         f"</svg>"
     )
 
@@ -149,19 +150,30 @@ def render_dashboard_html(
   *, *::before, *::after {{ box-sizing: border-box; }}
   body {{
     font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", sans-serif;
-    background: #09090B; color: #F4F4F5; margin: 0; padding: 20px; line-height: 1.45;
+    background-color: #05070e;
+    background-image:
+      radial-gradient(circle at 12% 14%, rgba(16, 185, 129, 0.16), transparent 36%),
+      radial-gradient(circle at 86% 18%, rgba(56, 189, 248, 0.14), transparent 38%),
+      radial-gradient(circle at 52% 88%, rgba(244, 63, 94, 0.10), transparent 42%);
+    background-attachment: fixed;
+    color: #F4F4F5; margin: 0; padding: 20px; line-height: 1.45;
   }}
   .wrap {{ max-width: 1440px; margin: 0 auto; }}
   .topbar {{
     display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center;
-    gap: 12px; padding: 14px 16px; background: #111114;
-    border: 1px solid #222228; border-radius: 12px; margin-bottom: 12px;
+    gap: 12px; padding: 14px 18px;
+    background: rgba(17, 20, 30, 0.56);
+    backdrop-filter: blur(18px) saturate(160%);
+    -webkit-backdrop-filter: blur(18px) saturate(160%);
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    box-shadow: 0 8px 32px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+    border-radius: 16px; margin-bottom: 12px;
   }}
   .title {{ font-size: 16px; font-weight: 600; letter-spacing: -0.01em; margin: 0; }}
   .meta {{ font-size: 12px; color: #A1A1AA; margin-top: 4px; }}
   .badge {{
-    display: inline-block; background: #111114; color: #10B981;
-    border: 1px solid #222228; padding: 4px 10px; border-radius: 8px;
+    display: inline-block; background: rgba(16, 185, 129, 0.12); color: #34D399;
+    border: 1px solid rgba(16, 185, 129, 0.30); padding: 5px 12px; border-radius: 999px;
     font-size: 11px; font-weight: 600; letter-spacing: 0.05em;
   }}
   .bento-5 {{
@@ -177,11 +189,16 @@ def render_dashboard_html(
     gap: 12px; margin-bottom: 12px;
   }}
   .card {{
-    background: #111114; border: 1px solid #222228; border-radius: 12px; padding: 14px 16px;
+    background: rgba(17, 20, 30, 0.54);
+    backdrop-filter: blur(16px) saturate(155%);
+    -webkit-backdrop-filter: blur(16px) saturate(155%);
+    border: 1px solid rgba(255, 255, 255, 0.11);
+    box-shadow: 0 8px 28px rgba(0, 0, 0, 0.38), inset 0 1px 0 rgba(255, 255, 255, 0.07);
+    border-radius: 16px; padding: 14px 16px;
   }}
   .lbl {{
     font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em;
-    color: #71717A; margin-bottom: 6px; font-weight: 600;
+    color: #94A3B8; margin-bottom: 6px; font-weight: 600;
   }}
   .val {{
     font-size: 18px; font-weight: 600;
@@ -190,33 +207,37 @@ def render_dashboard_html(
   }}
   .subhead {{
     font-size: 12px; font-weight: 600; text-transform: uppercase;
-    letter-spacing: 0.06em; color: #A1A1AA; margin: 14px 0 8px 0;
+    letter-spacing: 0.06em; color: #CBD5E1; margin: 14px 0 8px 0;
   }}
   .pos {{ color: #10B981; }}
   .neg {{ color: #F43F5E; }}
-  .muted {{ color: #71717A; }}
+  .muted {{ color: #94A3B8; }}
   .num {{
     text-align: right;
     font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
     font-variant-numeric: tabular-nums;
   }}
   table {{ width: 100%; border-collapse: collapse; font-size: 12px; }}
-  th, td {{ border-bottom: 1px solid #222228; padding: 7px 8px; text-align: left; }}
+  th, td {{ border-bottom: 1px solid rgba(255, 255, 255, 0.08); padding: 7px 8px; text-align: left; }}
   th {{
-    color: #71717A; font-weight: 600; text-transform: uppercase;
+    color: #94A3B8; font-weight: 600; text-transform: uppercase;
     font-size: 10px; letter-spacing: 0.06em;
   }}
   code {{
-    color: #E4E4E7; background: #09090B; border: 1px solid #222228;
+    color: #E4E4E7; background: rgba(9, 11, 18, 0.65); border: 1px solid rgba(255, 255, 255, 0.10);
     padding: 1px 5px; border-radius: 6px; font-size: 11px;
     font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   }}
   ul {{ margin: 6px 0 0 18px; padding: 0; font-size: 12px; color: #D4D4D8; }}
   .warn-card {{
-    background: #111114; border: 1px solid #F43F5E; border-radius: 12px;
-    padding: 12px 16px; margin-bottom: 12px;
+    background: rgba(244, 63, 94, 0.08);
+    backdrop-filter: blur(16px) saturate(150%);
+    -webkit-backdrop-filter: blur(16px) saturate(150%);
+    border: 1px solid rgba(244, 63, 94, 0.32);
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+    border-radius: 16px; padding: 12px 16px; margin-bottom: 12px;
   }}
-  .warn-card .lbl {{ color: #F43F5E; }}
+  .warn-card .lbl {{ color: #FB7185; }}
 </style>
 </head>
 <body>
