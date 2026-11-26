@@ -214,6 +214,14 @@ class SimulationEngine:
                     entry_time = None
                     entry_bar_idx = -1
                     entry_fee = 0.0
+                elif pending_order.side == OrderSide.SELL:
+                    rejected.append(
+                        RejectedExecution(
+                            side=OrderSide.SELL,
+                            signal_decision_time=pending_order.signal_decision_time,
+                            reason="Insufficient base balance for SELL execution.",
+                        )
+                    )
 
                 pending_order = None
 

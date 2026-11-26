@@ -19,11 +19,13 @@ from open_quant_intelligence.simulation import (
 )
 from open_quant_intelligence.strategy import (
     GapPolicy,
+    IncompleteCandleError,
     ReasonCode,
     ResearchSignal,
     StrategyCandle,
     StrategyConfig,
     StrategyContext,
+    StrategyDataGapError,
     StrategyOutput,
     V11BaselineStrategy,
 )
@@ -286,3 +288,127 @@ def test_simulation_determinism_and_v11_baseline_integration(tmp_path: Path) -> 
     assert len(rep1.fills) == 1
     assert rep1.fills[0].execution_open_time == candles[60].open_time
     assert rep1.final_base_balance > 0.0
+    assert len(rep1.closed_trades) == 0
+    assert math.isclose(
+        rep1.final_equity,
+        rep1.initial_cash + rep1.total_realized_pnl + rep1.final_unrealized_pnl,
+        rel_tol=1e-9,
+    )
+
+
+def test_partial_allocation_state_transitions_and_drawdown(tmp_path: Path) -> None:
+    """Verify allocation_fraction < 1.0, repeated LONG/FLAT state transitions, and drawdown tracking."""
+    # Bar 0: LONG -> BUY at Bar 1 open (100) with 50% of 10,000 = 5,000
+    # Bar 1: LONG again (ignored because already in position), close=120 -> equity rises
+    # Bar 2: HOLD, close=80 -> equity drops -> drawdown > 0
+    # Bar 3: FLAT -> SELL at Bar 4 open (90)
+    # Bar 4: FLAT again (ignored because already flat)
+    candles = _make_hourly_candles(
+        [
+            (95.0, 102.0, 94.0, 100.0),
+            (100.0, 122.0, 99.0, 120.0),
+            (120.0, 121.0, 79.0, 80.0),
+            (80.0, 92.0, 79.0, 90.0),
+            (90.0, 95.0, 88.0, 92.0),
+        ]
+    )
+    _, _, ctx = commit_and_build_context(tmp_path, candles)
+    strat = _ScriptedSignalStrategy(
+        {
+            1: ResearchSignal.LONG,
+            2: ResearchSignal.LONG,
+            3: ResearchSignal.HOLD,
+            4: ResearchSignal.FLAT,
+            5: ResearchSignal.FLAT,
+        }
+    )
+    cfg = SimulationConfig(
+        initial_cash=10_000.0,
+        fee_rate=0.0,
+        slippage_rate=0.0,
+        allocation_fraction=0.5,
+    )
+    report = SimulationEngine.run(candles, ctx, strat, cfg)
+
+    assert len(report.fills) == 2
+    assert len(report.closed_trades) == 1
+    buy_fill, sell_fill = report.fills
+    assert math.isclose(buy_fill.quote_notional, 5_000.0, rel_tol=1e-12)
+    assert math.isclose(buy_fill.base_quantity, 50.0, rel_tol=1e-12)
+    assert math.isclose(sell_fill.quote_notional, 50.0 * 90.0, rel_tol=1e-12)
+
+    # Bar 1 close: cash=5000 + 50*120 = 11000 (peak)
+    assert math.isclose(report.equity_curve[1].total_equity, 11_000.0, rel_tol=1e-12)
+    assert report.equity_curve[1].drawdown_from_peak == 0.0
+    # Bar 2 close: cash=5000 + 50*80 = 9000 -> drawdown = (11000 - 9000) / 11000
+    assert math.isclose(report.equity_curve[2].total_equity, 9_000.0, rel_tol=1e-12)
+    expected_dd = (11_000.0 - 9_000.0) / 11_000.0
+    assert math.isclose(report.equity_curve[2].drawdown_from_peak, expected_dd, rel_tol=1e-12)
+    assert math.isclose(report.max_drawdown, expected_dd, rel_tol=1e-12)
+
+    # Final reconciliation: 10000 - 500 = 9500
+    assert math.isclose(report.final_equity, 9_500.0, rel_tol=1e-12)
+    assert math.isclose(report.total_realized_pnl, -500.0, rel_tol=1e-12)
+    assert math.isclose(report.final_unrealized_pnl, 0.0, abs_tol=1e-12)
+
+
+def test_execution_gap_unclosed_candle_and_final_bar_flat_rejection(tmp_path: Path) -> None:
+    """Verify gapped/unclosed bars fail fast via Stage B and final-bar FLAT is rejected."""
+    # Gap between bar 0 (hour 0..1) and bar 1 (hour 2..3) raises StrategyDataGapError
+    gapped_candles = _make_hourly_candles(
+        [
+            (100.0, 105.0, 99.0, 104.0),
+            (106.0, 110.0, 105.0, 109.0),
+        ],
+        hour_offsets=[0, 2],
+    )
+    _, _, gap_ctx = commit_and_build_context(
+        tmp_path / "gap",
+        gapped_candles,
+        since_dt=gapped_candles[0].open_time,
+        until_dt=gapped_candles[-1].close_time,
+    )
+    gap_strat = _ScriptedSignalStrategy({1: ResearchSignal.LONG, 2: ResearchSignal.HOLD})
+    with pytest.raises(StrategyDataGapError):
+        SimulationEngine.run(gapped_candles, gap_ctx, gap_strat, SimulationConfig())
+
+    # Unclosed execution bar raises IncompleteCandleError
+    unclosed = _make_hourly_candles([(100.0, 105.0, 99.0, 104.0)])
+    op1 = unclosed[0].close_time
+    unclosed.append(
+        Candle(
+            exchange_id="binance",
+            market_type="spot",
+            symbol="BTC/USDT",
+            timeframe="1h",
+            open_time=op1,
+            close_time=op1 + timedelta(hours=1),
+            open=104.0,
+            high=108.0,
+            low=103.0,
+            close=107.0,
+            base_volume=100.0,
+            is_closed=False,
+        )
+    )
+    _, _, unclosed_ctx = commit_and_build_context(tmp_path / "unclosed", unclosed)
+    with pytest.raises(IncompleteCandleError):
+        SimulationEngine.run(unclosed, unclosed_ctx, gap_strat, SimulationConfig())
+
+    # Final-bar FLAT while holding a position is rejected
+    contiguous = _make_hourly_candles(
+        [
+            (100.0, 105.0, 99.0, 104.0),
+            (104.0, 108.0, 103.0, 107.0),
+            (107.0, 112.0, 106.0, 111.0),
+        ]
+    )
+    _, _, flat_ctx = commit_and_build_context(tmp_path / "flat_end", contiguous)
+    flat_end_strat = _ScriptedSignalStrategy({1: ResearchSignal.LONG, 2: ResearchSignal.HOLD, 3: ResearchSignal.FLAT})
+    flat_end_report = SimulationEngine.run(contiguous, flat_ctx, flat_end_strat, SimulationConfig())
+    assert len(flat_end_report.fills) == 1
+    assert flat_end_report.fills[0].side == OrderSide.BUY
+    assert len(flat_end_report.rejected_executions) == 1
+    assert flat_end_report.rejected_executions[0].side == OrderSide.SELL
+    assert "No subsequent candle available" in flat_end_report.rejected_executions[0].reason
+    assert flat_end_report.final_base_balance > 0.0

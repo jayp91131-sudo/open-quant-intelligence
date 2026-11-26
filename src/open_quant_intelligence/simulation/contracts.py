@@ -166,3 +166,15 @@ class SimulationReport:
     closed_trades: tuple[ClosedTrade, ...]
     equity_curve: tuple[EquityPoint, ...]
     decisions: tuple[StrategyDecision, ...]
+
+    @property
+    def final_unrealized_pnl(self) -> float:
+        """Return unrealized PnL at the final equity point (0.0 if empty)."""
+        return self.equity_curve[-1].unrealized_pnl if self.equity_curve else 0.0
+
+    @property
+    def max_drawdown(self) -> float:
+        """Return maximum peak-to-trough fractional drawdown across the equity curve."""
+        if not self.equity_curve:
+            return 0.0
+        return max(point.drawdown_from_peak for point in self.equity_curve)
