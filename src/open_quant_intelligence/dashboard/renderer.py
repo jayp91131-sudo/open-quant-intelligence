@@ -299,14 +299,14 @@ def render_dashboard_html(
   <style>
     * {{ box-sizing: border-box; margin: 0; padding: 0; }}
     body {{
-      min-height: 100vh;
-      overflow-x: hidden;
+      height: 100vh;
+      overflow: hidden;
       font-family: "Plus Jakarta Sans", Inter, -apple-system, BlinkMacSystemFont, sans-serif;
       color: #f3f0fa;
       display: flex;
       align-items: center;
       justify-content: center;
-      padding: 28px 36px 28px 72px;
+      padding: 14px 22px 14px 58px;
       background:
         radial-gradient(circle at 15% 20%, rgba(124, 58, 237, 0.42) 0%, transparent 42%),
         radial-gradient(circle at 82% 18%, rgba(139, 92, 246, 0.28) 0%, transparent 45%),
@@ -315,22 +315,23 @@ def render_dashboard_html(
     }}
     .num {{ font-variant-numeric: tabular-nums; }}
     .app-shell {{
-      position: relative; width: 100%; max-width: 1220px; min-width: 0; border-radius: 28px;
-      padding: 24px 26px 26px;
+      position: relative; width: 100%; max-width: 1260px; height: calc(100vh - 28px);
+      min-width: 0; border-radius: 24px; padding: 16px 20px 18px;
+      display: flex; flex-direction: column;
       background: linear-gradient(145deg, rgba(46, 36, 68, 0.62), rgba(22, 16, 36, 0.72));
       backdrop-filter: blur(34px); -webkit-backdrop-filter: blur(34px);
       border: 1px solid rgba(255, 255, 255, 0.14);
       box-shadow: 0 30px 80px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.18);
     }}
     .left-dock {{
-      position: absolute; left: -34px; top: 50%; transform: translateY(-50%);
-      display: flex; flex-direction: column; gap: 10px; padding: 12px 10px; border-radius: 999px;
+      position: absolute; left: -30px; top: 50%; transform: translateY(-50%);
+      display: flex; flex-direction: column; gap: 8px; padding: 10px 8px; border-radius: 999px;
       background: linear-gradient(180deg, rgba(60, 48, 86, 0.72), rgba(32, 24, 50, 0.78));
       backdrop-filter: blur(24px); border: 1px solid rgba(255, 255, 255, 0.16);
       box-shadow: 0 16px 36px rgba(0, 0, 0, 0.45); z-index: 10;
     }}
     .dock-btn {{
-      width: 38px; height: 38px; border-radius: 50%; border: none; background: transparent;
+      width: 34px; height: 34px; border-radius: 50%; border: none; background: transparent;
       color: rgba(235, 228, 250, 0.55); display: grid; place-items: center;
       cursor: pointer; transition: all 0.2s ease; flex-shrink: 0;
     }}
@@ -341,13 +342,13 @@ def render_dashboard_html(
     }}
     .topbar {{
       display: flex; align-items: center; justify-content: space-between;
-      gap: 12px; margin-bottom: 20px; flex-wrap: wrap;
+      gap: 12px; margin-bottom: 10px; flex-wrap: wrap; flex-shrink: 0;
     }}
     .search-pill {{
-      flex: 1 1 220px; max-width: 360px; min-width: 0; display: flex; align-items: center; gap: 10px;
-      padding: 10px 16px; border-radius: 12px;
+      flex: 1 1 220px; max-width: 340px; min-width: 0; display: flex; align-items: center; gap: 10px;
+      padding: 8px 14px; border-radius: 11px;
       background: rgba(15, 10, 26, 0.38); border: 1px solid rgba(255, 255, 255, 0.07);
-      color: rgba(235, 228, 250, 0.5); font-size: 13px;
+      color: rgba(235, 228, 250, 0.5); font-size: 12.5px;
     }}
     .search-pill input {{
       background: transparent; border: none; outline: none; color: #f3f0fa; width: 100%; font-size: 13px;
@@ -376,78 +377,91 @@ def render_dashboard_html(
     .run-chip-sub {{ font-size: 11px; color: rgba(235, 228, 250, 0.55); }}
     .subheader {{
       display: flex; align-items: center; justify-content: space-between;
-      margin-bottom: 18px; flex-wrap: wrap; gap: 10px;
+      margin-bottom: 10px; flex-wrap: wrap; gap: 8px; flex-shrink: 0;
     }}
-    .page-title {{ font-size: 20px; font-weight: 600; letter-spacing: -0.02em; }}
-    .filter-row {{ display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }}
+    .page-title {{ font-size: 18px; font-weight: 600; letter-spacing: -0.02em; }}
+    .filter-row {{ display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }}
     .filter-pill {{
-      display: inline-flex; align-items: center; gap: 7px; padding: 8px 14px; border-radius: 11px;
+      display: inline-flex; align-items: center; gap: 6px; padding: 6px 11px; border-radius: 10px;
       background: rgba(255, 255, 255, 0.06); border: 1px solid rgba(255, 255, 255, 0.08);
-      font-size: 12.5px; color: #e9e4f5;
+      font-size: 12px; color: #e9e4f5;
     }}
-    .bento-top {{ display: grid; grid-template-columns: 1.55fr 1fr; gap: 16px; margin-bottom: 16px; }}
-    .bento-right {{ display: flex; flex-direction: column; gap: 16px; }}
-    .bento-bottom {{ display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }}
+    .bento-top {{ display: grid; grid-template-columns: 1.55fr 1fr; gap: 12px; min-height: 0; }}
+    .bento-right {{ display: grid; grid-template-rows: 1fr 1fr; gap: 12px; min-height: 0; }}
+    .bento-bottom {{ display: grid; grid-template-columns: 1fr 1fr; gap: 12px; min-height: 0; }}
     @media (max-width: 1120px) {{
-      body {{ padding: 16px; align-items: flex-start; }}
-      .app-shell {{ padding: 18px 18px 20px; border-radius: 22px; }}
+      body {{
+        height: auto; min-height: 100vh; overflow-y: auto; overflow-x: hidden;
+        padding: 14px; align-items: flex-start;
+      }}
+      .app-shell {{ height: auto; padding: 16px; border-radius: 20px; }}
       .left-dock {{
         position: static; transform: none; flex-direction: row;
-        justify-content: center; margin-bottom: 16px; width: 100%;
+        justify-content: center; margin-bottom: 12px; width: 100%;
       }}
-      .bento-top, .bento-bottom {{ grid-template-columns: 1fr; }}
+      .bento-top, .bento-bottom, .bento-right {{ grid-template-columns: 1fr; grid-template-rows: auto; }}
     }}
     @media (max-width: 600px) {{
       body {{ padding: 10px; }}
-      .app-shell {{ padding: 14px; border-radius: 18px; }}
-      .card {{ padding: 16px; border-radius: 16px; }}
+      .app-shell {{ padding: 12px; border-radius: 16px; }}
+      .card {{ padding: 14px; border-radius: 16px; }}
       .seg button {{ padding: 5px 9px; font-size: 11px; }}
       .glass-row {{ grid-template-columns: 1fr auto; gap: 8px 12px; }}
       .glass-row .track {{ grid-column: 1 / -1; order: 3; }}
       .donut-body {{ flex-wrap: wrap; }}
     }}
     .card {{
-      border-radius: 20px; padding: 20px 22px; min-width: 0;
+      border-radius: 18px; padding: 14px 18px; min-width: 0; min-height: 0;
+      display: flex; flex-direction: column;
       background: linear-gradient(155deg, rgba(255, 255, 255, 0.075), rgba(255, 255, 255, 0.02));
       border: 1px solid rgba(255, 255, 255, 0.08);
       box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.09);
     }}
     .card-head {{
       display: flex; align-items: center; justify-content: space-between;
-      margin-bottom: 18px; gap: 8px; flex-wrap: wrap;
+      margin-bottom: 10px; gap: 8px; flex-wrap: wrap; flex-shrink: 0;
     }}
-    .card-title {{ display: flex; align-items: center; gap: 8px; font-size: 14.5px; font-weight: 500; color: #f3f0fa; }}
+    .card-title {{ display: flex; align-items: center; gap: 8px; font-size: 14px; font-weight: 500; color: #f3f0fa; }}
     .card-icon {{
-      width: 24px; height: 24px; border-radius: 7px; background: rgba(255, 255, 255, 0.07);
-      display: grid; place-items: center; font-size: 12px;
+      width: 22px; height: 22px; border-radius: 6px; background: rgba(255, 255, 255, 0.07);
+      display: grid; place-items: center; font-size: 11px;
     }}
     .seg {{
-      display: inline-flex; padding: 3px; border-radius: 11px;
+      display: inline-flex; padding: 3px; border-radius: 10px;
       background: rgba(12, 8, 22, 0.45); border: 1px solid rgba(255, 255, 255, 0.06);
     }}
     .seg button {{
       border: none; background: transparent; color: rgba(235, 228, 250, 0.55);
-      padding: 6px 14px; border-radius: 8px; font-size: 12px; font-weight: 500; cursor: pointer;
+      padding: 5px 12px; border-radius: 7px; font-size: 11.5px; font-weight: 500; cursor: pointer;
     }}
     .seg button.active {{ background: rgba(255, 255, 255, 0.14); color: #fff; }}
-    .stats-body {{ display: grid; grid-template-columns: 176px 1fr; gap: 18px; align-items: stretch; }}
+    .stats-body {{
+      display: grid; grid-template-columns: 168px 1fr; gap: 14px;
+      align-items: stretch; flex: 1; min-height: 0;
+    }}
+    .stats-body > div:last-child {{ min-height: 0; display: flex; align-items: center; }}
+    .chart-slot {{ width: 100%; max-height: 100%; }}
+    .chart-slot svg {{ max-height: 210px; }}
     @media (max-width: 720px) {{ .stats-body {{ grid-template-columns: 1fr; }} }}
-    .kpi-stack {{ display: flex; flex-direction: column; gap: 12px; }}
+    .kpi-stack {{ display: flex; flex-direction: column; gap: 10px; min-height: 0; }}
     .sub-card {{
-      flex: 1; border-radius: 16px; padding: 15px 16px;
+      flex: 1; border-radius: 14px; padding: 12px 14px;
       background: linear-gradient(160deg, rgba(255, 255, 255, 0.065), rgba(255, 255, 255, 0.015));
       border: 1px solid rgba(255, 255, 255, 0.07);
-      display: flex; flex-direction: column; justify-content: space-between;
+      display: flex; flex-direction: column; justify-content: center;
     }}
-    .sub-label {{ font-size: 12.5px; color: rgba(235, 228, 250, 0.72); }}
-    .sub-metric-row {{ display: flex; align-items: center; gap: 8px; margin-top: 12px; flex-wrap: wrap; }}
-    .sub-val {{ font-size: 24px; font-weight: 600; letter-spacing: -0.02em; }}
+    .sub-label {{ font-size: 12px; color: rgba(235, 228, 250, 0.72); }}
+    .sub-metric-row {{ display: flex; align-items: center; gap: 8px; margin-top: 8px; flex-wrap: wrap; }}
+    .sub-val {{ font-size: 21px; font-weight: 600; letter-spacing: -0.02em; }}
     .delta-pill {{
-      font-size: 11px; font-weight: 600; padding: 3px 8px; border-radius: 999px;
+      font-size: 10.5px; font-weight: 600; padding: 2px 7px; border-radius: 999px;
       background: rgba(12, 8, 22, 0.55); border: 1px solid rgba(255, 255, 255, 0.08);
     }}
-    .donut-body {{ display: flex; align-items: center; justify-content: space-between; gap: 16px; }}
-    .legend-list {{ display: flex; flex-direction: column; gap: 10px; flex: 1; min-width: 0; }}
+    .donut-body {{
+      display: flex; align-items: center; justify-content: space-between;
+      gap: 12px; flex: 1; min-height: 0;
+    }}
+    .legend-list {{ display: flex; flex-direction: column; gap: 6px; flex: 1; min-width: 0; }}
     .legend-item {{
       display: flex; align-items: center; justify-content: space-between;
       font-size: 12px; color: rgba(235, 228, 250, 0.78); gap: 8px;
@@ -465,10 +479,10 @@ def render_dashboard_html(
       background: rgba(12, 8, 22, 0.48); padding: 2px 8px; border-radius: 6px;
       color: #e9e4f5; margin-left: 5px; font-weight: 600;
     }}
-    .row-stack {{ display: flex; flex-direction: column; gap: 10px; }}
+    .row-stack {{ display: flex; flex-direction: column; gap: 8px; overflow-y: auto; flex: 1; min-height: 0; }}
     .glass-row {{
-      display: grid; grid-template-columns: 165px 1fr 78px; align-items: center; gap: 14px;
-      padding: 12px 14px; border-radius: 14px;
+      display: grid; grid-template-columns: 165px 1fr 78px; align-items: center; gap: 12px;
+      padding: 9px 12px; border-radius: 12px; flex-shrink: 0;
       background: linear-gradient(90deg, rgba(255, 255, 255, 0.07), rgba(255, 255, 255, 0.025));
       border: 1px solid rgba(255, 255, 255, 0.07);
     }}
@@ -490,8 +504,15 @@ def render_dashboard_html(
     .warn-popover.open {{ display: block; }}
     .warn-popover h4 {{ color: #fbbf24; margin-bottom: 8px; font-size: 12.5px; }}
     .warn-popover ul {{ padding-left: 16px; display: flex; flex-direction: column; gap: 6px; }}
-    .view-panel {{ display: none; }}
-    .view-panel.active {{ display: block; }}
+    .view-panel {{ display: none; flex: 1; min-height: 0; overflow-y: auto; }}
+    .view-panel.active {{ display: flex; flex-direction: column; }}
+    #view-overview.view-panel.active {{
+      display: grid; grid-template-rows: 1.32fr 1fr; gap: 12px; overflow: hidden;
+    }}
+    @media (max-width: 1120px) {{
+      #view-overview.view-panel.active {{ display: block; overflow: visible; }}
+      .bento-top {{ margin-bottom: 12px; }}
+    }}
     .table-wrap {{ width: 100%; overflow-x: auto; }}
     table {{ width: 100%; border-collapse: collapse; font-size: 12.5px; }}
     th, td {{ border-bottom: 1px solid rgba(255, 255, 255, 0.08); padding: 9px 10px; text-align: left; }}
