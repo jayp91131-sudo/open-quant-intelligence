@@ -4,6 +4,11 @@ Provides the foundational research strategy interfaces, immutable domain contrac
 point-in-time signal semantics, and auditable two-stage evaluator.
 """
 
+from open_quant_intelligence.strategy.baseline import (
+    V11_LONG_REASON,
+    V11BaselineConfig,
+    V11BaselineStrategy,
+)
 from open_quant_intelligence.strategy.contracts import (
     ChronologicalOrderError,
     EmptyDatasetError,
@@ -46,6 +51,10 @@ __all__ = [
     "StrategyDecision",
     # Evaluator
     "StrategyEvaluator",
+    # V1.1 Baseline Strategy
+    "V11_LONG_REASON",
+    "V11BaselineConfig",
+    "V11BaselineStrategy",
     # Structured Exceptions
     "StrategyEvaluationError",
     "EmptyDatasetError",
