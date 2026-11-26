@@ -51,7 +51,7 @@ def _render_benchmark_chart_svg(
             y = 32 + (1.0 - v / max_v) * 140
             pts.append(f"{x:.1f},{y:.1f}")
         return (
-            f'<svg viewBox="0 0 {w} {h}" width="100%" height="220">'
+            f'<svg viewBox="0 0 {w} {h}" style="width:100%;height:auto;display:block;">'
             f'<line x1="38" y1="172" x2="420" y2="172" '
             f'stroke="rgba(255,255,255,0.08)" stroke-dasharray="3 3"/>'
             f'<polyline fill="none" stroke="#fb7185" stroke-width="2.5" '
@@ -88,7 +88,7 @@ def _render_benchmark_chart_svg(
                 f'<text x="{cx}" y="208" text-anchor="middle" fill="rgba(235,228,250,0.55)" '
                 f'font-size="10.5">{html.escape(lbl)}</text>'
             )
-        return f'<svg viewBox="0 0 {w} {h}" width="100%" height="220">{"".join(els)}</svg>'
+        return f'<svg viewBox="0 0 {w} {h}" style="width:100%;height:auto;display:block;">{"".join(els)}</svg>'
 
     # Default: Benchmark vs Strategy rounded pill-bars
     n_bars = 17
@@ -131,7 +131,7 @@ def _render_benchmark_chart_svg(
     els.append('<text x="48" y="210" fill="rgba(235,228,250,0.45)" font-size="10.5">Start</text>')
     els.append('<text x="204" y="210" fill="rgba(235,228,250,0.75)" font-size="10.5">Mid</text>')
     els.append('<text x="398" y="210" fill="rgba(235,228,250,0.45)" font-size="10.5">End</text>')
-    return f'<svg viewBox="0 0 {w} {h}" width="100%" height="220">{"".join(els)}</svg>'
+    return f'<svg viewBox="0 0 {w} {h}" style="width:100%;height:auto;display:block;">{"".join(els)}</svg>'
 
 
 def _render_donut_86(segments: Sequence[tuple[float, str]]) -> str:
@@ -300,12 +300,13 @@ def render_dashboard_html(
     * {{ box-sizing: border-box; margin: 0; padding: 0; }}
     body {{
       min-height: 100vh;
+      overflow-x: hidden;
       font-family: "Plus Jakarta Sans", Inter, -apple-system, BlinkMacSystemFont, sans-serif;
       color: #f3f0fa;
       display: flex;
       align-items: center;
       justify-content: center;
-      padding: 32px 40px 32px 76px;
+      padding: 28px 36px 28px 72px;
       background:
         radial-gradient(circle at 15% 20%, rgba(124, 58, 237, 0.42) 0%, transparent 42%),
         radial-gradient(circle at 82% 18%, rgba(139, 92, 246, 0.28) 0%, transparent 45%),
@@ -314,8 +315,8 @@ def render_dashboard_html(
     }}
     .num {{ font-variant-numeric: tabular-nums; }}
     .app-shell {{
-      position: relative; width: 100%; max-width: 1180px; border-radius: 28px;
-      padding: 26px 28px 28px;
+      position: relative; width: 100%; max-width: 1220px; min-width: 0; border-radius: 28px;
+      padding: 24px 26px 26px;
       background: linear-gradient(145deg, rgba(46, 36, 68, 0.62), rgba(22, 16, 36, 0.72));
       backdrop-filter: blur(34px); -webkit-backdrop-filter: blur(34px);
       border: 1px solid rgba(255, 255, 255, 0.14);
@@ -331,7 +332,7 @@ def render_dashboard_html(
     .dock-btn {{
       width: 38px; height: 38px; border-radius: 50%; border: none; background: transparent;
       color: rgba(235, 228, 250, 0.55); display: grid; place-items: center;
-      cursor: pointer; transition: all 0.2s ease;
+      cursor: pointer; transition: all 0.2s ease; flex-shrink: 0;
     }}
     .dock-btn:hover {{ color: #fff; background: rgba(255, 255, 255, 0.08); }}
     .dock-btn.active {{
@@ -340,10 +341,10 @@ def render_dashboard_html(
     }}
     .topbar {{
       display: flex; align-items: center; justify-content: space-between;
-      gap: 16px; margin-bottom: 22px; flex-wrap: wrap;
+      gap: 12px; margin-bottom: 20px; flex-wrap: wrap;
     }}
     .search-pill {{
-      width: 360px; max-width: 100%; display: flex; align-items: center; gap: 10px;
+      flex: 1 1 220px; max-width: 360px; min-width: 0; display: flex; align-items: center; gap: 10px;
       padding: 10px 16px; border-radius: 12px;
       background: rgba(15, 10, 26, 0.38); border: 1px solid rgba(255, 255, 255, 0.07);
       color: rgba(235, 228, 250, 0.5); font-size: 13px;
@@ -387,13 +388,23 @@ def render_dashboard_html(
     .bento-top {{ display: grid; grid-template-columns: 1.55fr 1fr; gap: 16px; margin-bottom: 16px; }}
     .bento-right {{ display: flex; flex-direction: column; gap: 16px; }}
     .bento-bottom {{ display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }}
-    @media (max-width: 1020px) {{
-      body {{ padding: 20px; }}
+    @media (max-width: 1120px) {{
+      body {{ padding: 16px; align-items: flex-start; }}
+      .app-shell {{ padding: 18px 18px 20px; border-radius: 22px; }}
       .left-dock {{
         position: static; transform: none; flex-direction: row;
-        justify-content: center; margin-bottom: 14px;
+        justify-content: center; margin-bottom: 16px; width: 100%;
       }}
       .bento-top, .bento-bottom {{ grid-template-columns: 1fr; }}
+    }}
+    @media (max-width: 600px) {{
+      body {{ padding: 10px; }}
+      .app-shell {{ padding: 14px; border-radius: 18px; }}
+      .card {{ padding: 16px; border-radius: 16px; }}
+      .seg button {{ padding: 5px 9px; font-size: 11px; }}
+      .glass-row {{ grid-template-columns: 1fr auto; gap: 8px 12px; }}
+      .glass-row .track {{ grid-column: 1 / -1; order: 3; }}
+      .donut-body {{ flex-wrap: wrap; }}
     }}
     .card {{
       border-radius: 20px; padding: 20px 22px; min-width: 0;
@@ -471,7 +482,7 @@ def render_dashboard_html(
     .fill-coral {{ background: linear-gradient(90deg, #f43f5e, #fb7185); border-radius: 999px; height: 100%; }}
     .row-val {{ text-align: right; font-size: 12.5px; font-weight: 500; }}
     .warn-popover {{
-      display: none; position: absolute; top: 76px; right: 28px; width: 380px; max-width: 90vw;
+      display: none; position: absolute; top: 76px; right: 16px; width: 380px; max-width: calc(100vw - 48px);
       padding: 16px; border-radius: 16px; background: rgba(24, 18, 38, 0.94);
       backdrop-filter: blur(24px); border: 1px solid rgba(251, 191, 36, 0.32);
       box-shadow: 0 20px 44px rgba(0, 0, 0, 0.55); z-index: 30; font-size: 12px; color: rgba(235, 228, 250, 0.8);
