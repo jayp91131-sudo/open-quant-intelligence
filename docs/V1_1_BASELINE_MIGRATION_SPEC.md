@@ -1,9 +1,9 @@
 # OQI V2 — V1.1 Baseline Migration Specification
 
 **Milestone:** M2 — Strategy Interface & Baseline Migration  
-**Status:** Draft Specification (Pending Independent Review & Project Owner Approval)  
-**Target Module (Deferred Pending Approval):** `src/open_quant_intelligence/strategy/baseline.py`  
-**Target Parity Tests (Deferred Pending Approval):** `tests/unit/strategy/test_baseline_parity.py`  
+**Status:** Approved by Project Owner (All 4 Open Decisions Resolved)  
+**Target Module:** `src/open_quant_intelligence/strategy/baseline.py`  
+**Target Parity Tests:** `tests/unit/strategy/test_baseline_parity.py`  
 **M2 Framework Reference:** `docs/M2_ARCHITECTURE_PROPOSAL.md` (merged to `main` via PR #6, `328351e`; generic framework merged via PR #7, `258f9c254c291a42f3e6e7363a11e4709f33309e`)
 
 > [!IMPORTANT]
@@ -300,13 +300,13 @@ M2 will be eligible for final acceptance only when all of the following are sati
 
 ---
 
-## 14. Owner Approval Checklist
+## 14. Owner Approval Checklist (Approved)
 
-Before authorizing implementation of `src/open_quant_intelligence/strategy/baseline.py`, please confirm:
+All four open decisions were explicitly approved by the Project Owner:
 
-- [ ] **Indicator & Signal Parity Approved:** EMA20/EMA50 (`adjust=False`), Pandas EWM RSI(14) (`min_periods=14`, special cases `100`/`0`/`50`), `shift(1)` volume/breakout exclusions, warmup `max(60, breakout_lookback + 22)`, and `LONG` / `HOLD` mapping (no `FLAT`).
-- [ ] **Decision 1 (`GapPolicy`):** Choose `GapPolicy.STRICT_GAP_FREE` or `GapPolicy.REJECT_INTERNAL_GAPS`.
-- [ ] **Decision 2 (`reason_code`):** Choose literal V1.1 reason string vs. `ReasonCode.LONG_SIGNAL_GENERATED`.
-- [ ] **Decision 3 (Zero-Volume Metadata):** Approve omitting `relative_volume` + `relative_volume_valid=False` + finite `score` (volume term = `0.0`) when `avg_volume_20 == 0`.
-- [ ] **Decision 4 (Timeframe Scope):** Confirm whether `baseline.py` accepts any `SupportedTimeframe` or restricts to `1h`.
-- [ ] **M3 Exclusions Confirmed:** Stop/target/sizing/fees/slippage/universe selection remain deferred to M3.
+- [x] **Indicator & Signal Parity Approved:** EMA20/EMA50 (`adjust=False`), Pandas EWM RSI(14) (`min_periods=14`, special cases `100`/`0`/`50`), `shift(1)` volume/breakout exclusions, warmup `max(60, breakout_lookback + 22)`, and `LONG` / `HOLD` mapping (no `FLAT`).
+- [x] **Decision 1 (`GapPolicy`):** `GapPolicy.STRICT_GAP_FREE`.
+- [x] **Decision 2 (`reason_code`):** Literal V1.1 string `"EMA trend + RSI momentum + relative-volume surge + close breakout"` on `LONG` (`ReasonCode.NO_CONDITION_MET` on `HOLD`).
+- [x] **Decision 3 (Zero-Volume Metadata):** Omit `relative_volume`, set `relative_volume_valid=False`, and keep `score` finite (volume term = `0.0`) when `avg_volume_20 == 0`.
+- [x] **Decision 4 (Timeframe Scope):** Accept any `SupportedTimeframe` from `StrategyContext.timeframe`.
+- [x] **M3 Exclusions Confirmed:** Stop/target/sizing/fees/slippage/universe selection remain deferred to M3.
