@@ -39,6 +39,14 @@ class ExecutionStatus(str, Enum):
     REJECTED = "REJECTED"
 
 
+@dataclass(frozen=True, slots=True)
+class TimeWindow:
+    """Inclusive UTC timestamp window for windowed simulation."""
+
+    start_time: datetime
+    end_time: datetime
+
+
 @dataclass(frozen=True)
 class SimulationConfig:
     """Deterministic configuration for spot-only next-bar historical simulation."""

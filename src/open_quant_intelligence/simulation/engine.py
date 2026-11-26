@@ -17,6 +17,7 @@ from open_quant_intelligence.simulation.contracts import (
     SimulatedFill,
     SimulationConfig,
     SimulationReport,
+    TimeWindow,
 )
 from open_quant_intelligence.strategy.contracts import EvaluationContext, Strategy
 from open_quant_intelligence.strategy.evaluator import StrategyEvaluator
@@ -41,6 +42,8 @@ class SimulationEngine:
         context: EvaluationContext,
         strategy: Strategy,
         config: SimulationConfig | None = None,
+        *,
+        window: TimeWindow | None = None,
     ) -> SimulationReport:
         """Verify snapshot, evaluate causal strategy decisions, and simulate next-bar execution."""
         sim_cfg = config or SimulationConfig()
@@ -49,10 +52,19 @@ class SimulationEngine:
         verified_snapshot = StrategyEvaluator.verify_snapshot(candles, context)
         verified_candles = verified_snapshot.candles
 
+        def _in_window(c: Candle) -> bool:
+            if window is None:
+                return True
+            if c.close_time is None:
+                return False
+            return window.start_time <= c.close_time <= window.end_time
+
         decisions_by_index: dict[int, StrategyDecision] = {}
         all_decisions: list[StrategyDecision] = []
         first_eligible = strategy.minimum_history_candles - 1
         for idx in range(first_eligible, len(verified_candles)):
+            if not _in_window(verified_candles[idx]):
+                continue
             decision = StrategyEvaluator._evaluate_at_verified(
                 target_index=idx,
                 verified_snapshot=verified_snapshot,
@@ -81,6 +93,8 @@ class SimulationEngine:
         pending_order: _PendingOrder | None = None
 
         for idx, candle in enumerate(verified_candles):
+            if not _in_window(candle):
+                continue
             # 1. Execute pending order from bar idx - 1 on current bar open
             if pending_order is not None:
                 if not candle.is_closed:
