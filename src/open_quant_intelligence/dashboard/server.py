@@ -25,6 +25,8 @@ class DashboardServer:
     ) -> None:
         if not bundles:
             raise ValueError("DashboardServer requires at least one ResearchBundle.")
+        if host not in {"127.0.0.1", "localhost", "::1"}:
+            raise ValueError(f"DashboardServer only permits loopback host binding, got: {host!r}")
         self._bundles = tuple(bundles)
         self._comparisons = ResearchWorkbench.compare_experiments(self._bundles)
         self._server = ThreadingHTTPServer((host, port), self._make_handler())

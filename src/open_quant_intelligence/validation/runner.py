@@ -23,6 +23,7 @@ from open_quant_intelligence.strategy.contracts import (
 )
 from open_quant_intelligence.strategy.signals import ReasonCode, ResearchSignal, StrategyOutput
 from open_quant_intelligence.validation.contracts import (
+    HoldoutLeakageError,
     HoldoutResult,
     ParameterSensitivityPoint,
     RobustnessReport,
@@ -54,6 +55,7 @@ class ValidationRunner:
         sim_config: SimulationConfig | None = None,
         split_config: ValidationSplitConfig | None = None,
         risk_free_rate_annual: float = 0.0,
+        holdout_registry: set[tuple[str, str]] | None = None,
     ) -> ValidationReport:
         """Select best candidate strictly on development folds, then evaluate once on holdout."""
         if not candidate_configs:
@@ -61,6 +63,17 @@ class ValidationRunner:
 
         sim_cfg = sim_config or SimulationConfig()
         plan = ChronologicalSplitter.build_plan(candles, split_config)
+
+        if holdout_registry is not None:
+            holdout_key = (
+                context.snapshot_id,
+                f"{plan.holdout_window.start_time.isoformat()}..{plan.holdout_window.end_time.isoformat()}",
+            )
+            if holdout_key in holdout_registry:
+                raise HoldoutLeakageError(
+                    f"Repeated holdout evaluation blocked for snapshot {context.snapshot_id} window {holdout_key[1]}."
+                )
+            holdout_registry.add(holdout_key)
 
         candidate_results: list[WalkForwardCandidateResult] = []
         for idx, cfg in enumerate(candidate_configs):

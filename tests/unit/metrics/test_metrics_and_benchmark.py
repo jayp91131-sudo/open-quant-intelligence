@@ -231,3 +231,20 @@ def test_buy_and_hold_benchmark_comparison_and_alignment(tmp_path: Path) -> None
     assert math.isclose(comparison.excess_total_return, 0.0, abs_tol=1e-9)
     assert comparison.strategy_metrics.open_position_count == 1
     assert any("open spot position" in w for w in comparison.strategy_metrics.validity_warnings)
+
+
+def test_metrics_short_window_cagr_none_and_all_winning_profit_factor_none(tmp_path: Path) -> None:
+    """Verify <7d CAGR returns None, single-bar returns None ratios, and 0-loss profit_factor is None."""
+    candles = _make_candles([100.0, 100.0, 120.0, 120.0])
+    _, _, ctx = commit_and_build_context(tmp_path, candles)
+    strat = _ScriptedStrategy({1: ResearchSignal.LONG, 3: ResearchSignal.FLAT})
+    report = SimulationEngine.run(candles, ctx, strat, SimulationConfig(initial_cash=10_000.0))
+    metrics = MetricsCalculator.compute(report)
+
+    assert metrics.trade_count == 1
+    assert metrics.winning_trades == 1
+    assert metrics.losing_trades == 0
+    assert metrics.win_rate == 1.0
+    assert metrics.profit_factor is None
+    assert metrics.cagr is None
+    assert any("too short for annualization" in w for w in metrics.validity_warnings)

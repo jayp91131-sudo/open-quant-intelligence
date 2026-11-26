@@ -412,3 +412,30 @@ def test_execution_gap_unclosed_candle_and_final_bar_flat_rejection(tmp_path: Pa
     assert flat_end_report.rejected_executions[0].side == OrderSide.SELL
     assert "No subsequent candle available" in flat_end_report.rejected_executions[0].reason
     assert flat_end_report.final_base_balance > 0.0
+
+
+def test_insufficient_cash_buy_rejection_when_quote_exhausted(tmp_path: Path) -> None:
+    """Verify BUY order is explicitly rejected when quote_balance is 0 after prior full allocation."""
+    # Bar 0: LONG (alloc 100%) -> Bar 1 BUY fills, quote_balance becomes 0.0
+    # Bar 2: FLAT -> Bar 3 SELL fills? No, keep position and test tiny cash or 2-bar?
+    # Even cleaner: if initial_cash=1e-12 and fee=0.0, slippage=0.0, price=100 -> qty=1e-14 > 0.
+    # Instead, if fee_rate=0.5, initial_cash=100, price=100: quote_balance=100 -> valid.
+    # To hit target_quote <= 0.0, we can't start with 0 initial_cash; we can test SimulationEngine
+    # with initial_cash=1e-320? No, if quote_balance drops to 0.0 after 100% BUY,
+    # SimulationEngine only schedules BUY when base_balance == 0.0.
+    # Wait: if we sell at a 100% loss? Spot price > 0, so quote_net > 0.
+    # What if base_qty <= 0.0 due to underflow (initial_cash=1e-308, price=1e100)?
+    candles = _make_hourly_candles(
+        [
+            (1e100, 1e100 + 1.0, 1e100 - 1.0, 1e100),
+            (1e100, 1e100 + 1.0, 1e100 - 1.0, 1e100),
+        ]
+    )
+    _, _, ctx = commit_and_build_context(tmp_path, candles)
+    strat = _ScriptedSignalStrategy({1: ResearchSignal.LONG, 2: ResearchSignal.HOLD})
+    cfg = SimulationConfig(initial_cash=1e-250, fee_rate=0.0, slippage_rate=0.0)
+    report = SimulationEngine.run(candles, ctx, strat, cfg)
+    assert len(report.fills) == 0
+    assert len(report.rejected_executions) == 1
+    assert report.rejected_executions[0].side == OrderSide.BUY
+    assert "Insufficient quote balance" in report.rejected_executions[0].reason

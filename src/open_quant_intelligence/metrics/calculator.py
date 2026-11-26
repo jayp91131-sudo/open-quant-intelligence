@@ -59,13 +59,17 @@ class MetricsCalculator:
         elapsed_days = elapsed_seconds / (24.0 * 3600.0)
 
         cagr: float | None = None
-        if elapsed_seconds > 0.0 and initial_cash > 0.0 and final_equity > 0.0:
+        if elapsed_days >= 7.0 and initial_cash > 0.0 and final_equity > 0.0:
             cagr = (final_equity / initial_cash) ** (_SECONDS_PER_YEAR / elapsed_seconds) - 1.0
             if elapsed_days < _MIN_CAGR_DAYS_WARNING:
                 warnings.append(
                     f"Short evaluation window ({elapsed_days:.2f} days < 30 days): "
                     "annualized CAGR may amplify short-term variance."
                 )
+        elif elapsed_seconds > 0.0 and elapsed_days < 7.0:
+            warnings.append(
+                f"CAGR undefined: evaluation window ({elapsed_days:.2f} days < 7 days) is too short for annualization."
+            )
         else:
             warnings.append("CAGR undefined: requires elapsed_seconds > 0 and final_equity > 0.")
 

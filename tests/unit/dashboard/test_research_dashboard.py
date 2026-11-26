@@ -113,3 +113,38 @@ def test_research_workbench_html_and_local_server(tmp_path: Path) -> None:
             assert summary["experiment_count"] == 2
     finally:
         server.stop()
+
+
+def test_dashboard_security_non_loopback_post_rejection_and_xss_escaping(tmp_path: Path) -> None:
+    """Verify non-loopback host rejection, HTTP POST 501 rejection, and HTML XSS escaping."""
+    import urllib.error
+
+    import pytest
+
+    candles = _make_candles(180)
+    _, record, ctx = commit_and_build_context(tmp_path, candles)
+    bundle = ResearchWorkbench.build_bundle(
+        experiment_label="<script>alert('xss')</script>",
+        candles=candles,
+        context=ctx,
+        dataset_record=record,
+        strategy_factory=lambda c: V11BaselineStrategy(c),  # type: ignore[arg-type]
+        strategy_config=V11BaselineConfig(volume_multiple=2.0),
+    )
+
+    escaped_html = render_dashboard_html(bundle)
+    assert "<script>alert('xss')</script>" not in escaped_html
+    assert "&lt;script&gt;alert(&#x27;xss&#x27;)&lt;/script&gt;" in escaped_html
+
+    with pytest.raises(ValueError, match="loopback host binding"):
+        DashboardServer([bundle], host="0.0.0.0")
+
+    server = DashboardServer([bundle])
+    server.start()
+    try:
+        req = urllib.request.Request(server.url, data=b"{}", method="POST")
+        with pytest.raises(urllib.error.HTTPError) as exc_info:
+            urllib.request.urlopen(req, timeout=5.0)
+        assert exc_info.value.code == 501
+    finally:
+        server.stop()

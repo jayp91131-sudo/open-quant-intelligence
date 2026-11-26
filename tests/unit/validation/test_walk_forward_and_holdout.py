@@ -113,3 +113,33 @@ def test_walk_forward_selection_and_single_shot_holdout_determinism(tmp_path: Pa
     assert len(rep1.robustness.parameter_sensitivity) == 3
     assert len(rep1.robustness.methodology_limitations) >= 2
     assert len(rep1.robustness.sample_size_warnings) >= 1
+
+    # Repeated holdout evaluation with a shared holdout_registry is blocked
+    registry: set[tuple[str, str]] = set()
+    ValidationRunner.run(
+        candles,
+        ctx,
+        lambda c: V11BaselineStrategy(c),  # type: ignore[arg-type]
+        [V11BaselineConfig(volume_multiple=2.0)],
+        sim_config=sim_cfg,
+        split_config=split_cfg,
+        holdout_registry=registry,
+    )
+    from open_quant_intelligence.validation import HoldoutLeakageError
+
+    with pytest.raises(HoldoutLeakageError, match="Repeated holdout evaluation blocked"):
+        ValidationRunner.run(
+            candles,
+            ctx,
+            lambda c: V11BaselineStrategy(c),  # type: ignore[arg-type]
+            [V11BaselineConfig(volume_multiple=2.5)],
+            sim_config=sim_cfg,
+            split_config=split_cfg,
+            holdout_registry=registry,
+        )
+
+    # Non-monotonic timestamps raise HoldoutLeakageError
+    unsorted = list(candles)
+    unsorted[10], unsorted[11] = unsorted[11], unsorted[10]
+    with pytest.raises(HoldoutLeakageError, match="strictly chronologically ordered"):
+        ChronologicalSplitter.build_plan(unsorted, split_cfg)
