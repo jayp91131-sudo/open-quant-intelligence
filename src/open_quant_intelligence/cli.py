@@ -2,10 +2,15 @@
 
 import argparse
 import sys
+import time
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
+from open_quant_intelligence.analytics import QuantDiagnosticsEngine
+from open_quant_intelligence.dashboard.renderer import render_dashboard_html
+from open_quant_intelligence.dashboard.server import DashboardServer
+from open_quant_intelligence.dashboard.workbench import ResearchWorkbench
 from open_quant_intelligence.data.validation import validate_candle_csv
 from open_quant_intelligence.domain.timeframe import SupportedTimeframe
 from open_quant_intelligence.ingestion.pipeline import IngestionPipeline, IngestionRequest
@@ -13,9 +18,13 @@ from open_quant_intelligence.ingestion.time_utils import (
     datetime_to_epoch_ms,
     epoch_ms_to_datetime,
 )
+from open_quant_intelligence.simulation.contracts import SimulationConfig
 from open_quant_intelligence.storage.catalog import DuckDBCatalog
 from open_quant_intelligence.storage.fingerprint import compute_file_sha256
 from open_quant_intelligence.storage.manifest import DurabilityMode
+from open_quant_intelligence.strategy.baseline import V11BaselineConfig, V11BaselineStrategy
+from open_quant_intelligence.strategy.contracts import Strategy, StrategyConfig
+from open_quant_intelligence.strategy.exit_overlay import V11ExitOverlayConfig, V11ExitOverlayStrategy
 
 
 def _parse_timestamp(ts_val: str) -> int:
@@ -145,6 +154,82 @@ def build_parser() -> argparse.ArgumentParser:
     verify_parser = datasets_sub.add_parser("verify", help="Verify physical Parquet integrity against catalog.")
     verify_parser.add_argument("identifier", type=str, help="Snapshot ID, content fingerprint, or ingestion UUID.")
     verify_parser.add_argument("--db-path", type=str, default="data/catalog.duckdb", help="Path to catalog.duckdb.")
+
+    # 4. Research subcommand (M2-M7)
+    research_parser = subparsers.add_parser(
+        "research",
+        help="Run end-to-end M2-M6 research simulation and optional walk-forward validation on a snapshot.",
+    )
+    research_parser.add_argument("--snapshot", type=str, required=True, help="Snapshot ID, fingerprint, or symbol.")
+    research_parser.add_argument("--db-path", type=str, default="data/catalog.duckdb", help="Path to catalog.duckdb.")
+    research_parser.add_argument("--label", type=str, default=None, help="Experiment label.")
+    research_parser.add_argument(
+        "--strategy",
+        type=str,
+        default="v11_exit_overlay",
+        choices=["v11_baseline", "v11_exit_overlay"],
+        help="Strategy to evaluate (default: v11_exit_overlay).",
+    )
+    research_parser.add_argument("--volume-multiple", type=float, default=2.0, help="Relative volume threshold.")
+    research_parser.add_argument("--breakout-lookback", type=int, default=20, help="High breakout lookback bars.")
+    research_parser.add_argument("--stop-loss-pct", type=float, default=0.03, help="Exit overlay stop-loss fraction.")
+    research_parser.add_argument(
+        "--take-profit-pct",
+        type=float,
+        default=0.06,
+        help="Exit overlay take-profit fraction.",
+    )
+    research_parser.add_argument("--max-holding-bars", type=int, default=48, help="Exit overlay max holding bars.")
+    research_parser.add_argument("--initial-cash", type=float, default=10_000.0, help="Initial simulation cash.")
+    research_parser.add_argument("--fee-rate", type=float, default=0.001, help="One-way fee rate.")
+    research_parser.add_argument("--slippage-rate", type=float, default=0.001, help="One-way slippage rate.")
+    research_parser.add_argument(
+        "--walk-forward",
+        action="store_true",
+        default=False,
+        help="Run walk-forward candidate sensitivity and holdout validation.",
+    )
+    research_parser.add_argument(
+        "--allow-repeated-holdout",
+        action="store_true",
+        default=False,
+        help="Override persistent holdout lock for exploratory re-runs.",
+    )
+    research_parser.add_argument(
+        "--output-html",
+        type=str,
+        default=None,
+        help="Write standalone dashboard HTML report.",
+    )
+    research_parser.add_argument(
+        "--serve",
+        action="store_true",
+        default=False,
+        help="Launch local M7 dashboard server.",
+    )
+    research_parser.add_argument("--host", type=str, default="127.0.0.1", help="Loopback host for --serve.")
+    research_parser.add_argument("--port", type=int, default=8080, help="Port for --serve.")
+
+    # 5. Dashboard subcommand (M7)
+    dash_parser = subparsers.add_parser(
+        "dashboard",
+        help="Launch the read-only M7 research dashboard for persisted experiments on a snapshot.",
+    )
+    dash_parser.add_argument("--snapshot", type=str, required=True, help="Snapshot ID, fingerprint, or symbol.")
+    dash_parser.add_argument("--db-path", type=str, default="data/catalog.duckdb", help="Path to catalog.duckdb.")
+    dash_parser.add_argument("--host", type=str, default="127.0.0.1", help="Loopback host (default: 127.0.0.1).")
+    dash_parser.add_argument("--port", type=int, default=8080, help="Port (default: 8080).")
+
+    # 6. Interactive Workbench subcommand (Settings + Real Binance + M8)
+    wb_parser = subparsers.add_parser(
+        "workbench",
+        help="Launch interactive Workbench UI with Binance API settings, real ingestion, and risk-gated execution.",
+    )
+    wb_parser.add_argument("--data-dir", type=str, default="data", help="Root data directory (default: data).")
+    wb_parser.add_argument("--env-file", type=str, default=".env", help="Local .env settings file (default: .env).")
+    wb_parser.add_argument("--snapshot", type=str, default=None, help="Optional snapshot ID or symbol to preload.")
+    wb_parser.add_argument("--host", type=str, default="127.0.0.1", help="Loopback host (default: 127.0.0.1).")
+    wb_parser.add_argument("--port", type=int, default=8080, help="Port (default: 8080).")
 
     return parser
 
@@ -367,13 +452,321 @@ def handle_datasets(args: argparse.Namespace) -> int:
     return 1
 
 
+def _build_strategy_spec(
+    args: argparse.Namespace,
+) -> tuple[StrategyConfig, list[StrategyConfig] | None, object]:
+    if args.strategy == "v11_baseline":
+        cfg: StrategyConfig = V11BaselineConfig(
+            volume_multiple=args.volume_multiple,
+            breakout_lookback=args.breakout_lookback,
+        )
+
+        def _factory_base(c: StrategyConfig) -> Strategy:
+            return V11BaselineStrategy(c)  # type: ignore[arg-type, return-value]
+
+        candidates: list[StrategyConfig] | None = (
+            [
+                V11BaselineConfig(
+                    volume_multiple=max(0.5, args.volume_multiple - 0.3),
+                    breakout_lookback=args.breakout_lookback,
+                ),
+                cfg,
+                V11BaselineConfig(
+                    volume_multiple=args.volume_multiple + 0.5,
+                    breakout_lookback=args.breakout_lookback,
+                ),
+            ]
+            if args.walk_forward
+            else None
+        )
+        return cfg, candidates, _factory_base
+
+    cfg = V11ExitOverlayConfig(
+        volume_multiple=args.volume_multiple,
+        breakout_lookback=args.breakout_lookback,
+        stop_loss_pct=args.stop_loss_pct,
+        take_profit_pct=args.take_profit_pct,
+        max_holding_bars=args.max_holding_bars,
+    )
+
+    def _factory_exit(c: StrategyConfig) -> Strategy:
+        return V11ExitOverlayStrategy(c)  # type: ignore[arg-type, return-value]
+
+    candidates = (
+        [
+            V11ExitOverlayConfig(
+                volume_multiple=max(0.5, args.volume_multiple - 0.3),
+                breakout_lookback=args.breakout_lookback,
+                stop_loss_pct=args.stop_loss_pct,
+                take_profit_pct=args.take_profit_pct,
+                max_holding_bars=args.max_holding_bars,
+            ),
+            cfg,
+            V11ExitOverlayConfig(
+                volume_multiple=args.volume_multiple + 0.5,
+                breakout_lookback=args.breakout_lookback,
+                stop_loss_pct=args.stop_loss_pct,
+                take_profit_pct=args.take_profit_pct,
+                max_holding_bars=args.max_holding_bars,
+            ),
+        ]
+        if args.walk_forward
+        else None
+    )
+    return cfg, candidates, _factory_exit
+
+
+def handle_research(args: argparse.Namespace) -> int:
+    """Handle end-to-end M2-M7 research subcommand."""
+    db_path = Path(args.db_path)
+    if not db_path.exists():
+        print(f"Catalog database not found at {db_path}", file=sys.stderr)
+        return 1
+
+    catalog = DuckDBCatalog(db_path)
+    try:
+        record, candles, context = ResearchWorkbench.load_snapshot(catalog, args.snapshot)
+        cfg, candidates, factory = _build_strategy_spec(args)
+        sim_cfg = SimulationConfig(
+            initial_cash=args.initial_cash,
+            fee_rate=args.fee_rate,
+            slippage_rate=args.slippage_rate,
+        )
+        label = args.label or f"{args.strategy}-{record.symbol}"
+        bundle = ResearchWorkbench.build_bundle(
+            experiment_label=label,
+            candles=candles,
+            context=context,
+            dataset_record=record,
+            strategy_factory=factory,  # type: ignore[arg-type]
+            strategy_config=cfg,
+            sim_config=sim_cfg,
+            candidate_configs=candidates,
+            catalog=catalog,
+            allow_repeated_holdout=args.allow_repeated_holdout,
+        )
+    except Exception as err:
+        print(f"Research run failed: {err}", file=sys.stderr)
+        return 1
+
+    m = bundle.metrics
+    b = bundle.benchmark
+    diag = QuantDiagnosticsEngine.analyze(bundle)
+    print("=" * 60)
+    print("Open Quant Intelligence — Research Experiment Summary")
+    print("=" * 60)
+    print(f"Experiment:            {bundle.experiment_label}")
+    print(f"Snapshot ID:           {bundle.dataset.snapshot_id}")
+    print(f"Strategy:              {bundle.simulation.strategy_id} v{bundle.simulation.strategy_version}")
+    print(f"Total Return (MTM):    {m.total_return * 100.0:+.2f}%")
+    print(f"Excess vs B&H:         {b.excess_total_return * 100.0:+.2f}%")
+    print(f"Max Drawdown:          {m.max_drawdown * 100.0:.2f}%")
+    print(f"Closed Trades:         {m.trade_count}")
+    psr_disp = (
+        f"{diag.probabilistic_sharpe_ratio * 100.0:.1f}%" if diag.probabilistic_sharpe_ratio is not None else "n/a"
+    )
+    cal_disp = f"{diag.calmar_ratio:.2f}" if diag.calmar_ratio is not None else "n/a"
+    print(f"Institutional Grade:   {diag.grade} ({diag.institutional_score}/100, PSR={psr_disp})")
+    print(
+        f"Bar Risk (95%):        VaR={diag.var_95_bar * 100.0:.2f}% | "
+        f"CVaR={diag.cvar_95_bar * 100.0:.2f}% | Calmar={cal_disp}"
+    )
+    print(f"2x Friction Return:    {diag.stressed_2x_friction_return * 100.0:+.2f}%")
+    if bundle.validation is not None:
+        hr = bundle.validation.holdout_result
+        print(f"Holdout Return:        {hr.holdout_metrics.total_return * 100.0:+.2f}%")
+    print("=" * 60)
+
+    if args.output_html:
+        out_path = Path(args.output_html)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(
+            render_dashboard_html(bundle, ResearchWorkbench.compare_experiments([bundle])),
+            encoding="utf-8",
+        )
+        print(f"Dashboard HTML written to {out_path}")
+
+    if args.serve:
+        server = DashboardServer([bundle], host=args.host, port=args.port)
+        server.start()
+        print(f"Serving M7 Research Dashboard at {server.url} (Ctrl+C to stop)")
+        try:
+            while True:
+                time.sleep(0.5)
+        except KeyboardInterrupt:
+            pass
+        finally:
+            server.stop()
+
+    return 0
+
+
+def handle_dashboard(args: argparse.Namespace) -> int:
+    """Handle read-only M7 dashboard server subcommand."""
+    db_path = Path(args.db_path)
+    if not db_path.exists():
+        print(f"Catalog database not found at {db_path}", file=sys.stderr)
+        return 1
+
+    catalog = DuckDBCatalog(db_path)
+    try:
+        bundles = ResearchWorkbench.replay_saved_experiments(catalog, args.snapshot)
+        if not bundles:
+            record, candles, context = ResearchWorkbench.load_snapshot(catalog, args.snapshot)
+            b_exit = ResearchWorkbench.build_bundle(
+                experiment_label=f"v11_exit_overlay-{record.symbol}",
+                candles=candles,
+                context=context,
+                dataset_record=record,
+                strategy_factory=lambda c: V11ExitOverlayStrategy(c),  # type: ignore[arg-type, return-value]
+                strategy_config=V11ExitOverlayConfig(),
+                catalog=catalog,
+            )
+            b_base = ResearchWorkbench.build_bundle(
+                experiment_label=f"v11_baseline-{record.symbol}",
+                candles=candles,
+                context=context,
+                dataset_record=record,
+                strategy_factory=lambda c: V11BaselineStrategy(c),  # type: ignore[arg-type, return-value]
+                strategy_config=V11BaselineConfig(),
+                catalog=catalog,
+            )
+            bundles = (b_exit, b_base)
+    except Exception as err:
+        print(f"Failed to prepare dashboard bundles: {err}", file=sys.stderr)
+        return 1
+
+    server = DashboardServer(bundles, host=args.host, port=args.port)
+    server.start()
+    print(f"Serving M7 Research Dashboard ({len(bundles)} experiment(s)) at {server.url} (Ctrl+C to stop)")
+    try:
+        while True:
+            time.sleep(0.5)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.stop()
+    return 0
+
+
+def _build_initial_workbench_bundles(data_dir: Path, snapshot: str | None) -> tuple:
+    from datetime import timedelta
+
+    from open_quant_intelligence.data.quality import analyze_dataset_quality
+    from open_quant_intelligence.domain.candle import Candle
+    from open_quant_intelligence.storage.catalog import CatalogDatasetRecord
+    from open_quant_intelligence.storage.fingerprint import compute_content_fingerprint
+    from open_quant_intelligence.strategy.contracts import EvaluationContext
+
+    catalog = DuckDBCatalog(data_dir / "catalog.duckdb")
+    target_id = snapshot
+    if target_id is None:
+        committed = [r for r in catalog.list_datasets() if r.ingestion_status == "COMMITTED" and r.record_count >= 60]
+        if committed:
+            target_id = committed[0].snapshot_id
+
+    if target_id is not None:
+        bundles = ResearchWorkbench.replay_saved_experiments(catalog, target_id)
+        if bundles:
+            return bundles
+        rec, candles, ctx = ResearchWorkbench.load_snapshot(catalog, target_id)
+        b_exit = ResearchWorkbench.build_bundle(
+            experiment_label=f"v1.1-exit-overlay ({rec.symbol})",
+            candles=candles,
+            context=ctx,
+            dataset_record=rec,
+            strategy_factory=lambda c: V11ExitOverlayStrategy(c),  # type: ignore[arg-type, return-value]
+            strategy_config=V11ExitOverlayConfig(),
+            catalog=catalog,
+        )
+        return (b_exit,)
+
+    # Bootstrap empty-repo placeholder bundle using temporary in-memory/catalog seed
+    import tempfile
+
+    boot_dir = Path(tempfile.mkdtemp(prefix="oqi_wb_boot_"))
+    epoch = datetime(2026, 1, 1, 0, 0, 0, tzinfo=timezone.utc)
+    seed_candles: list[Candle] = []
+    for idx in range(70):
+        op_t = epoch + timedelta(hours=idx)
+        px = 90_000.0 + idx * 10.0
+        seed_candles.append(
+            Candle(
+                exchange_id="binance",
+                market_type="spot",
+                symbol="BTC/USDT",
+                timeframe="1h",
+                open_time=op_t,
+                close_time=op_t + timedelta(hours=1),
+                open=px,
+                high=px + 20.0,
+                low=px - 20.0,
+                close=px + 5.0,
+                base_volume=100.0,
+                is_closed=True,
+            )
+        )
+    since_ms = int(seed_candles[0].open_time.timestamp() * 1000)
+    until_ms = int(seed_candles[-1].close_time.timestamp() * 1000)  # type: ignore[union-attr]
+    qual = analyze_dataset_quality(seed_candles, since_ms=since_ms, until_ms=until_ms, timeframe=SupportedTimeframe.H1)
+    fp = compute_content_fingerprint(seed_candles, "binance", "spot", "BTC/USDT", "1h", since_ms, until_ms)
+    boot_cat = DuckDBCatalog(boot_dir / "boot.duckdb")
+    boot_rec = CatalogDatasetRecord(
+        snapshot_id="snap_bootstrap_ready",
+        dataset_identity=f"binance:spot:BTC/USDT:1h:{since_ms}:{until_ms}",
+        exchange_id="binance",
+        market_type="spot",
+        symbol="BTC/USDT",
+        timeframe="1h",
+        requested_since=seed_candles[0].open_time,
+        requested_until=seed_candles[-1].close_time,  # type: ignore[arg-type]
+        actual_first_open=seed_candles[0].open_time,
+        actual_last_close=seed_candles[-1].close_time,
+        expected_records=qual.expected_records,
+        record_count=qual.record_count,
+        gap_count=qual.gap_count,
+        missing_intervals=qual.missing_intervals,
+        content_fingerprint_sha256=fp,
+        file_sha256=None,
+        file_path=None,
+        file_size_bytes=None,
+        ccxt_version="4.4.52",
+        ingestion_uuid="boot-uuid",
+        ingested_at=datetime.now(timezone.utc),
+        ingestion_status="COMMITTED",
+        quality_status=qual.quality_status,
+    )
+    boot_cat.commit_dataset_snapshot(boot_rec)
+    boot_ctx = EvaluationContext.from_catalog(boot_cat, "snap_bootstrap_ready", qual)
+    boot_bundle = ResearchWorkbench.build_bundle(
+        experiment_label="Ready — Fetch Real Binance Data in Settings",
+        candles=seed_candles,
+        context=boot_ctx,
+        dataset_record=boot_rec,
+        strategy_factory=lambda c: V11ExitOverlayStrategy(c),  # type: ignore[arg-type, return-value]
+        strategy_config=V11ExitOverlayConfig(),
+    )
+    return (boot_bundle,)
+
+
+def handle_workbench(args: argparse.Namespace) -> int:
+    """Quarantined M8 interactive workbench entrypoint (fails closed under M8 freeze)."""
+    _ = args
+    print(
+        "M8 execution freeze active: the interactive Binance/autonomous workbench is quarantined and disabled. "
+        "Use `open-quant research` or `open-quant dashboard` for approved M2-M7 research.",
+        file=sys.stderr,
+    )
+    return 2
+
+
 def main(argv: list[str] | None = None) -> int:
     """CLI entrypoint function."""
     if argv is None:
         argv = sys.argv[1:]
 
     parser = build_parser()
-    if argv and argv[0] not in ("validate", "ingest", "datasets", "-h", "--help"):
+    if argv and argv[0] not in ("validate", "ingest", "datasets", "research", "dashboard", "workbench", "-h", "--help"):
         # Synthesize validate subcommand for backward compatibility
         argv = ["validate"] + argv
 
@@ -385,6 +778,12 @@ def main(argv: list[str] | None = None) -> int:
         return handle_ingest(args)
     elif args.subcommand == "datasets":
         return handle_datasets(args)
+    elif args.subcommand == "research":
+        return handle_research(args)
+    elif args.subcommand == "dashboard":
+        return handle_dashboard(args)
+    elif args.subcommand == "workbench":
+        return handle_workbench(args)
 
     parser.print_help()
     return 1

@@ -5,7 +5,10 @@ from __future__ import annotations
 import math
 from dataclasses import asdict, dataclass
 from datetime import datetime
-from typing import Callable, Sequence
+from typing import TYPE_CHECKING, Callable, Sequence
+
+if TYPE_CHECKING:
+    from open_quant_intelligence.storage.catalog import DuckDBCatalog
 
 from open_quant_intelligence.domain.candle import Candle
 from open_quant_intelligence.metrics.benchmark import BuyAndHoldBenchmark
@@ -23,6 +26,7 @@ from open_quant_intelligence.strategy.contracts import (
 )
 from open_quant_intelligence.strategy.signals import ReasonCode, ResearchSignal, StrategyOutput
 from open_quant_intelligence.validation.contracts import (
+    ChronologicalSplitPlan,
     HoldoutLeakageError,
     HoldoutResult,
     ParameterSensitivityPoint,
@@ -56,6 +60,8 @@ class ValidationRunner:
         split_config: ValidationSplitConfig | None = None,
         risk_free_rate_annual: float = 0.0,
         holdout_registry: set[tuple[str, str]] | None = None,
+        catalog: DuckDBCatalog | None = None,
+        allow_repeated_holdout: bool = False,
     ) -> ValidationReport:
         """Select best candidate strictly on development folds, then evaluate once on holdout."""
         if not candidate_configs:
@@ -64,16 +70,56 @@ class ValidationRunner:
         sim_cfg = sim_config or SimulationConfig()
         plan = ChronologicalSplitter.build_plan(candles, split_config)
 
-        if holdout_registry is not None:
-            holdout_key = (
-                context.snapshot_id,
-                f"{plan.holdout_window.start_time.isoformat()}..{plan.holdout_window.end_time.isoformat()}",
-            )
+        holdout_window_key = f"{plan.holdout_window.start_time.isoformat()}..{plan.holdout_window.end_time.isoformat()}"
+        if holdout_registry is not None and not allow_repeated_holdout:
+            holdout_key = (context.snapshot_id, holdout_window_key)
             if holdout_key in holdout_registry:
                 raise HoldoutLeakageError(
-                    f"Repeated holdout evaluation blocked for snapshot {context.snapshot_id} window {holdout_key[1]}."
+                    f"Repeated holdout evaluation blocked for snapshot {context.snapshot_id} "
+                    f"window {holdout_window_key}."
                 )
             holdout_registry.add(holdout_key)
+
+        claimed_holdout = False
+        if catalog is not None and not allow_repeated_holdout:
+            claimed_holdout = catalog.try_claim_holdout_evaluation(context.snapshot_id, holdout_window_key)
+            if not claimed_holdout:
+                raise HoldoutLeakageError(
+                    f"Persistent holdout lock: snapshot {context.snapshot_id} window {holdout_window_key} "
+                    "was already evaluated."
+                )
+
+        try:
+            return cls._execute_validation(
+                candles=candles,
+                context=context,
+                strategy_factory=strategy_factory,
+                candidate_configs=candidate_configs,
+                sim_cfg=sim_cfg,
+                plan=plan,
+                risk_free_rate_annual=risk_free_rate_annual,
+                catalog=catalog,
+                holdout_window_key=holdout_window_key,
+            )
+        except Exception:
+            if claimed_holdout and catalog is not None:
+                catalog.release_holdout_evaluation(context.snapshot_id, holdout_window_key)
+            raise
+
+    @classmethod
+    def _execute_validation(
+        cls,
+        *,
+        candles: Sequence[Candle],
+        context: EvaluationContext,
+        strategy_factory: Callable[[StrategyConfig], Strategy],
+        candidate_configs: Sequence[StrategyConfig],
+        sim_cfg: SimulationConfig,
+        plan: ChronologicalSplitPlan,
+        risk_free_rate_annual: float,
+        catalog: DuckDBCatalog | None,
+        holdout_window_key: str,
+    ) -> ValidationReport:
 
         candidate_results: list[WalkForwardCandidateResult] = []
         for idx, cfg in enumerate(candidate_configs):
@@ -173,6 +219,13 @@ class ValidationRunner:
             holdout_start_time=plan.holdout_window.start_time,
             holdout_end_time=plan.holdout_window.end_time,
         )
+
+        if catalog is not None:
+            catalog.record_holdout_evaluation(
+                context.snapshot_id,
+                holdout_window_key,
+                best.config_fingerprint,
+            )
 
         # Robustness diagnostics
         mean_rets = [c.mean_test_return for c in candidate_results]

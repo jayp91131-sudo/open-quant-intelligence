@@ -28,6 +28,7 @@ from open_quant_intelligence.strategy.contracts import (
     VerifiedSnapshot,
 )
 from open_quant_intelligence.strategy.evaluator import StrategyEvaluator
+from open_quant_intelligence.strategy.exit_overlay import V11ExitOverlayConfig, V11ExitOverlayStrategy
 from open_quant_intelligence.strategy.signals import (
     ReasonCode,
     ResearchSignal,
@@ -51,10 +52,12 @@ __all__ = [
     "StrategyDecision",
     # Evaluator
     "StrategyEvaluator",
-    # V1.1 Baseline Strategy
+    # V1.1 Baseline Strategy & Exit Overlay
     "V11_LONG_REASON",
     "V11BaselineConfig",
     "V11BaselineStrategy",
+    "V11ExitOverlayConfig",
+    "V11ExitOverlayStrategy",
     # Structured Exceptions
     "StrategyEvaluationError",
     "EmptyDatasetError",

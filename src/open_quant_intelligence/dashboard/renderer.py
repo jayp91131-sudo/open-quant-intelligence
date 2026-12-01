@@ -7,6 +7,8 @@ import json
 import math
 from typing import Sequence
 
+from open_quant_intelligence.analytics import QuantDiagnosticsEngine, QuantDiagnosticsReport
+from open_quant_intelligence.dashboard._security import STRICT_CSP_POLICY
 from open_quant_intelligence.dashboard.contracts import ExperimentComparisonRow, ResearchBundle
 
 
@@ -51,7 +53,8 @@ def _render_benchmark_chart_svg(
             y = 32 + (1.0 - v / max_v) * 140
             pts.append(f"{x:.1f},{y:.1f}")
         return (
-            f'<svg viewBox="0 0 {w} {h}" style="width:100%;height:auto;display:block;">'
+            f'<svg viewBox="0 0 {w} {h}" preserveAspectRatio="xMidYMid meet" '
+            'style="width:100%;height:100%;display:block;">'
             f'<line x1="38" y1="172" x2="420" y2="172" '
             f'stroke="rgba(255,255,255,0.08)" stroke-dasharray="3 3"/>'
             f'<polyline fill="none" stroke="#fb7185" stroke-width="2.5" '
@@ -88,50 +91,133 @@ def _render_benchmark_chart_svg(
                 f'<text x="{cx}" y="208" text-anchor="middle" fill="rgba(235,228,250,0.55)" '
                 f'font-size="10.5">{html.escape(lbl)}</text>'
             )
-        return f'<svg viewBox="0 0 {w} {h}" style="width:100%;height:auto;display:block;">{"".join(els)}</svg>'
+        return (
+            f'<svg viewBox="0 0 {w} {h}" preserveAspectRatio="xMidYMid meet" '
+            f'style="width:100%;height:100%;display:block;">{"".join(els)}</svg>'
+        )
 
-    # Default: Benchmark vs Strategy rounded pill-bars
-    n_bars = 17
+    # Default: Real strategy equity return % bars vs Buy-and-Hold reference line
     bh_pct = bh_total_return * 100.0
     st_pct = strat_total_return * 100.0
-    zero_y = 142.0
-    hi_idx = 7
-    els = [
-        '<text x="26" y="25" text-anchor="end" fill="rgba(235,228,250,0.45)" font-size="10.5">+30%</text>',
-        '<text x="26" y="65" text-anchor="end" fill="rgba(235,228,250,0.45)" font-size="10.5">+20%</text>',
-        '<text x="26" y="105" text-anchor="end" fill="rgba(235,228,250,0.45)" font-size="10.5">+10%</text>',
-        '<text x="26" y="145" text-anchor="end" fill="rgba(235,228,250,0.45)" font-size="10.5">0%</text>',
-        '<text x="26" y="185" text-anchor="end" fill="rgba(235,228,250,0.45)" font-size="10.5">-10%</text>',
-        f'<line x1="38" y1="{zero_y}" x2="420" y2="{zero_y}" stroke="rgba(255,255,255,0.08)" stroke-dasharray="3 3"/>',
-    ]
-    max_scale = max(30.0, abs(bh_pct) * 1.15, abs(st_pct) * 1.15)
-    for i in range(n_bars):
-        x = 46 + i * 22
-        frac = (i + 1) / n_bars
-        wave = math.sin(i * 0.9) * 0.12
-        val_pct = bh_pct * min(1.0, max(0.15, frac * 0.85 + wave + 0.15))
-        bar_h = max(14.0, (abs(val_pct) / max_scale) * 105.0)
-        bar_y = zero_y - bar_h if val_pct >= 0 else zero_y
-        fill = "#8b5cf6" if i == hi_idx else "rgba(235, 228, 250, 0.72)"
-        bw = 8 if i == hi_idx else 7
-        els.append(f'<rect x="{x}" y="{bar_y:.1f}" width="{bw}" height="{bar_h:.1f}" rx="{bw / 2}" fill="{fill}"/>')
+    if len(equity_vals) >= 2 and equity_vals[0] > 0.0:
+        base_eq = equity_vals[0]
+        raw_series = [((v / base_eq) - 1.0) * 100.0 for v in equity_vals]
+    else:
+        raw_series = [0.0, st_pct]
 
-    hi_x = 46 + hi_idx * 22
-    callout = f"{bh_pct:+.1f}%"
+    n_bars = min(17, len(raw_series))
+    if n_bars == 1:
+        sampled = [raw_series[0]]
+    else:
+        sampled = [raw_series[round(i * (len(raw_series) - 1) / (n_bars - 1))] for i in range(n_bars)]
+
+    min_v = min([0.0, bh_pct, st_pct, *sampled])
+    max_v = max([0.0, bh_pct, st_pct, *sampled])
+    span = max(1.0, max_v - min_v)
+    pad = span * 0.12
+    y_min = min_v - pad
+    y_max = max_v + pad
+    y_span = y_max - y_min
+
+    def _y_of(val: float) -> float:
+        return 34.0 + ((y_max - val) / y_span) * 150.0
+
+    zero_y = _y_of(0.0)
+    ticks = [y_max, (y_max + y_min) * 0.5, 0.0, y_min]
+    els: list[str] = []
+    drawn_ys: list[float] = []
+    for tick in ticks:
+        ty = _y_of(tick)
+        if 32.0 <= ty <= 188.0 and all(abs(ty - prev) >= 16.0 for prev in drawn_ys):
+            drawn_ys.append(ty)
+            els.append(
+                f'<text x="38" y="{ty + 3.5:.1f}" text-anchor="end" '
+                f'fill="rgba(235,228,250,0.45)" font-size="10">{tick:+.1f}%</text>'
+            )
     els.append(
-        f'<rect x="{hi_x - 24}" y="22" width="56" height="22" rx="7" '
-        f'fill="rgba(16, 12, 28, 0.88)" stroke="rgba(255,255,255,0.14)"/>'
+        f'<line x1="42" y1="{zero_y:.1f}" x2="420" y2="{zero_y:.1f}" '
+        f'stroke="rgba(255,255,255,0.10)" stroke-dasharray="3 3"/>'
+    )
+
+    bar_step = 368.0 / max(1, n_bars)
+    bw = min(12.0, max(5.0, bar_step * 0.55))
+    hi_idx = n_bars - 1
+    for i, val_pct in enumerate(sampled):
+        x = 46.0 + i * bar_step
+        val_y = _y_of(val_pct)
+        bar_y = min(val_y, zero_y)
+        bar_h = max(3.0, abs(val_y - zero_y))
+        if i == hi_idx:
+            fill = "#38bdf8"
+        elif val_pct >= 0.0:
+            fill = "#8b5cf6"
+        else:
+            fill = "#fb7185"
+        els.append(
+            f'<rect x="{x:.1f}" y="{bar_y:.1f}" width="{bw:.1f}" height="{bar_h:.1f}" rx="{bw / 2:.1f}" fill="{fill}"/>'
+        )
+
+    bh_y = _y_of(bh_pct)
+    els.append(
+        f'<line x1="42" y1="{bh_y:.1f}" x2="418" y2="{bh_y:.1f}" '
+        f'stroke="rgba(235,228,250,0.55)" stroke-width="1.5" stroke-dasharray="4 3"/>'
     )
     els.append(
-        f'<text x="{hi_x + 4}" y="36.5" text-anchor="middle" fill="#fff" '
-        f'font-size="10.5" font-weight="600" class="num">{html.escape(callout)}</text>'
+        '<rect x="336" y="4" width="84" height="22" rx="7" '
+        'fill="rgba(16, 12, 28, 0.88)" stroke="rgba(255,255,255,0.14)"/>'
     )
-    strat_y = max(30.0, min(180.0, zero_y - (st_pct / max_scale) * 105.0))
-    els.append(f'<line x1="42" y1="{strat_y:.1f}" x2="412" y2="{strat_y:.1f}" stroke="#38bdf8" stroke-width="2"/>')
-    els.append('<text x="48" y="210" fill="rgba(235,228,250,0.45)" font-size="10.5">Start</text>')
-    els.append('<text x="204" y="210" fill="rgba(235,228,250,0.75)" font-size="10.5">Mid</text>')
-    els.append('<text x="398" y="210" fill="rgba(235,228,250,0.45)" font-size="10.5">End</text>')
-    return f'<svg viewBox="0 0 {w} {h}" style="width:100%;height:auto;display:block;">{"".join(els)}</svg>'
+    els.append(
+        f'<text x="378" y="18.5" text-anchor="middle" fill="#fff" '
+        f'font-size="10.5" font-weight="600" class="num">{html.escape(f"{st_pct:+.2f}%")}</text>'
+    )
+    els.append('<text x="46" y="210" fill="rgba(235,228,250,0.45)" font-size="10.5">Start</text>')
+    els.append(
+        f'<text x="230" y="210" text-anchor="middle" fill="rgba(235,228,250,0.65)" font-size="10.5">'
+        f"B&amp;H {html.escape(f'{bh_pct:+.2f}%')}</text>"
+    )
+    els.append('<text x="414" y="210" text-anchor="end" fill="rgba(235,228,250,0.45)" font-size="10.5">End</text>')
+    return (
+        f'<svg viewBox="0 0 {w} {h}" preserveAspectRatio="xMidYMid meet" '
+        f'style="width:100%;height:100%;display:block;">{"".join(els)}</svg>'
+    )
+
+
+def _render_diagnostics_svg(diag: QuantDiagnosticsReport) -> str:
+    """Render compact SVG scorecard for Probabilistic Sharpe, VaR/CVaR tail risk, and friction stress."""
+    w, h = 430, 220
+    psr_txt = _fmt_pct(diag.probabilistic_sharpe_ratio)
+    dsr_txt = _fmt_pct(diag.deflated_sharpe_ratio)
+    cal_txt = _fmt_num(diag.calmar_ratio)
+    exp_txt = f"${diag.expectancy_usdt:+.2f}" if diag.expectancy_usdt is not None else "—"
+    cards = [
+        ("Prob. Sharpe", psr_txt, "#38bdf8"),
+        ("Deflated SR", dsr_txt, "#a78bfa"),
+        ("Bar VaR 95%", _fmt_pct(diag.var_95_bar), "#fbbf24"),
+        ("Bar CVaR 95%", _fmt_pct(diag.cvar_95_bar), "#fb7185"),
+        (
+            "2x Cost Stress",
+            _fmt_signed_pct(diag.stressed_2x_friction_return),
+            _tone_color(diag.stressed_2x_friction_return),
+        ),
+        ("Calmar / Exp", f"{cal_txt} / {exp_txt}", "#4ade80"),
+    ]
+    els: list[str] = []
+    for idx, (label, val, color) in enumerate(cards):
+        col = idx % 3
+        row = idx // 3
+        bx = 16 + col * 136
+        by = 22 + row * 92
+        els.append(
+            f'<rect x="{bx}" y="{by}" width="126" height="76" rx="12" '
+            f'fill="rgba(255,255,255,0.06)" stroke="rgba(255,255,255,0.10)"/>'
+            f'<text x="{bx + 12}" y="{by + 25}" fill="rgba(235,228,250,0.68)" font-size="10.5">{label}</text>'
+            f'<text x="{bx + 12}" y="{by + 53}" fill="{color}" font-size="14" font-weight="600" '
+            f'class="num">{html.escape(val)}</text>'
+        )
+    return (
+        f'<svg viewBox="0 0 {w} {h}" preserveAspectRatio="xMidYMid meet" '
+        f'style="width:100%;height:100%;display:block;">{"".join(els)}</svg>'
+    )
 
 
 def _render_donut_86(segments: Sequence[tuple[float, str]]) -> str:
@@ -158,12 +244,16 @@ def _render_donut_86(segments: Sequence[tuple[float, str]]) -> str:
 def render_dashboard_html(
     bundle: ResearchBundle,
     comparisons: Sequence[ExperimentComparisonRow] = (),
+    *,
+    selected_index: int = 0,
+    workbench_enabled: bool = False,
 ) -> str:
     """Render a luxury frosted-glass Bento HTML5 dashboard for an M0-M6 bundle."""
     m = bundle.metrics
     b = bundle.benchmark
     d = bundle.dataset
     sim = bundle.simulation
+    diag = QuantDiagnosticsEngine.analyze(bundle)
 
     equity_vals = [pt.total_equity for pt in sim.equity_curve]
     dd_vals = [pt.drawdown_from_peak * 100.0 for pt in sim.equity_curve]
@@ -177,6 +267,7 @@ def render_dashboard_html(
     chart_folds = _render_benchmark_chart_svg(
         equity_vals, b.benchmark_metrics.total_return, m.total_return, dd_vals, "folds"
     )
+    chart_edge = _render_diagnostics_svg(diag)
 
     # Market Regimes donut & legend
     reg_colors = ["#7dd3fc", "#8b5cf6", "#4ade80", "#f472b6", "#fbbf24", "#94a3b8"]
@@ -198,11 +289,12 @@ def render_dashboard_html(
     # Experiment comparison rows
     bh_pct = b.benchmark_metrics.total_return * 100.0
     exp_rows = ""
-    for row in comparisons:
+    for idx, row in enumerate(comparisons):
         fill_w = min(100.0, max(12.0, abs(row.excess_total_return_vs_bh) * 280.0))
         fill_cls = "fill-violet" if row.excess_total_return_vs_bh >= 0 else "fill-coral"
+        active_cls = " active-exp" if idx == selected_index else ""
         exp_rows += f"""
-        <div class="glass-row">
+        <a class="glass-row{active_cls}" href="/?exp={idx}" style="text-decoration:none;color:inherit;">
           <div>
             <div class="row-name">{html.escape(row.experiment_label)}</div>
             <div class="row-sub">{html.escape(row.strategy_id)} · Trades {row.trade_count}</div>
@@ -210,7 +302,7 @@ def render_dashboard_html(
           <div class="track"><div class="{fill_cls}" style="width:{fill_w:.1f}%"></div></div>
           <div class="row-val" style="color:{_tone_color(row.excess_total_return_vs_bh)}">
             {_fmt_signed_pct(row.excess_total_return_vs_bh)}</div>
-        </div>"""
+        </a>"""
     if not exp_rows:
         exp_rows = '<div class="glass-row"><div>Single experiment</div><div class="track"></div><div>—</div></div>'
 
@@ -232,15 +324,14 @@ def render_dashboard_html(
           <div class="row-val" style="color:{_tone_color(hr.benchmark_comparison.excess_total_return)}">
             {_fmt_signed_pct(hr.benchmark_comparison.excess_total_return)}</div>
         </div>"""
-        for p in v.robustness.parameter_sensitivity:
-            lb = p.params.get("breakout_lookback", 20)
-            vm = p.params.get("volume_multiple", 2.0)
+        for idx, p in enumerate(v.robustness.parameter_sensitivity):
+            param_summary = ", ".join(f"{k}={val}" for k, val in sorted(p.params.items())) or f"candidate #{idx}"
             tw = min(100.0, max(12.0, abs(p.mean_test_return) * 200.0 + 12.0))
             wf_rows += f"""
             <div class="glass-row">
               <div>
-                <div class="row-name">Sensitivity (Vol {html.escape(str(vm))}x)</div>
-                <div class="row-sub">Lookback {html.escape(str(lb))} · DD {_fmt_pct(p.worst_test_drawdown)}</div>
+                <div class="row-name">Candidate #{idx + 1}</div>
+                <div class="row-sub">{html.escape(param_summary)} · DD {_fmt_pct(p.worst_test_drawdown)}</div>
               </div>
               <div class="track"><div class="fill-violet" style="width:{tw:.1f}%"></div></div>
               <div class="row-val" style="color:{_tone_color(p.mean_test_return)}">
@@ -253,6 +344,13 @@ def render_dashboard_html(
     all_warnings = list(m.validity_warnings)
     if bundle.validation is not None:
         all_warnings.extend(bundle.validation.robustness.sample_size_warnings)
+    diag_li = (
+        "".join(f"<li>{html.escape(f)}</li>" for f in diag.diagnostic_flags)
+        or "<li>All institutional statistical and stress gates passed.</li>"
+    )
+    psr_chip = (
+        f"PSR {_fmt_pct(diag.probabilistic_sharpe_ratio)}" if diag.probabilistic_sharpe_ratio is not None else "PSR —"
+    )
     warn_li = "".join(f"<li>{html.escape(w)}</li>" for w in all_warnings) or "<li>None</li>"
     lim_li = (
         "".join(f"<li>{html.escape(x)}</li>" for x in bundle.validation.robustness.methodology_limitations)
@@ -289,24 +387,35 @@ def render_dashboard_html(
     iso_chip = (
         "Isolated" if (bundle.validation and not bundle.validation.holdout_result.holdout_used_for_selection) else "N/A"
     )
+    # M8 Execution Quarantine: keep live trading controls, credential inputs, and bot toggles removed.
+    _ = workbench_enabled
+    settings_dock_btn = ""
+    settings_top_btn = ""
+    mode_tag = "Read-Only"
+    settings_panel_html = ""
+    settings_js = ""
 
     return f"""<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta http-equiv="Content-Security-Policy" content="{html.escape(STRICT_CSP_POLICY)}" />
   <title>OQI V2 Research Dashboard — {html.escape(bundle.experiment_label)}</title>
   <style>
     * {{ box-sizing: border-box; margin: 0; padding: 0; }}
-    body {{
-      height: 100vh;
+    html, body {{
+      height: 100dvh;
+      width: 100%;
       overflow: hidden;
       font-family: "Plus Jakarta Sans", Inter, -apple-system, BlinkMacSystemFont, sans-serif;
       color: #f3f0fa;
+    }}
+    body {{
       display: flex;
       align-items: center;
       justify-content: center;
-      padding: 14px 22px 14px 58px;
+      padding: clamp(8px, 1.4vh, 18px) clamp(10px, 1.8vw, 24px) clamp(8px, 1.4vh, 18px) clamp(48px, 4.5vw, 66px);
       background:
         radial-gradient(circle at 15% 20%, rgba(124, 58, 237, 0.42) 0%, transparent 42%),
         radial-gradient(circle at 82% 18%, rgba(139, 92, 246, 0.28) 0%, transparent 45%),
@@ -315,26 +424,30 @@ def render_dashboard_html(
     }}
     .num {{ font-variant-numeric: tabular-nums; }}
     .app-shell {{
-      position: relative; width: 100%; max-width: 1260px; height: calc(100vh - 28px);
-      min-width: 0; border-radius: 24px; padding: 16px 20px 18px;
-      display: flex; flex-direction: column;
+      position: relative; width: 100%; max-width: 1260px; height: 100%; max-height: 100%;
+      min-width: 0; min-height: 0; border-radius: clamp(16px, 2vw, 26px);
+      padding: clamp(10px, 1.6vh, 20px) clamp(12px, 1.8vw, 24px);
+      display: flex; flex-direction: column; overflow: visible;
       background: linear-gradient(145deg, rgba(46, 36, 68, 0.62), rgba(22, 16, 36, 0.72));
       backdrop-filter: blur(34px); -webkit-backdrop-filter: blur(34px);
       border: 1px solid rgba(255, 255, 255, 0.14);
       box-shadow: 0 30px 80px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.18);
     }}
     .left-dock {{
-      position: absolute; left: -30px; top: 50%; transform: translateY(-50%);
-      display: flex; flex-direction: column; gap: 8px; padding: 10px 8px; border-radius: 999px;
+      position: absolute; left: clamp(-32px, -2.5vw, -24px); top: 50%; transform: translateY(-50%);
+      display: flex; flex-direction: column; gap: clamp(6px, 0.8vh, 10px);
+      padding: clamp(8px, 1vh, 11px) clamp(6px, 0.6vw, 9px); border-radius: 999px;
       background: linear-gradient(180deg, rgba(60, 48, 86, 0.72), rgba(32, 24, 50, 0.78));
       backdrop-filter: blur(24px); border: 1px solid rgba(255, 255, 255, 0.16);
       box-shadow: 0 16px 36px rgba(0, 0, 0, 0.45); z-index: 10;
     }}
     .dock-btn {{
-      width: 34px; height: 34px; border-radius: 50%; border: none; background: transparent;
+      width: clamp(30px, 2.7vw, 38px); height: clamp(30px, 2.7vw, 38px);
+      border-radius: 50%; border: none; background: transparent;
       color: rgba(235, 228, 250, 0.55); display: grid; place-items: center;
       cursor: pointer; transition: all 0.2s ease; flex-shrink: 0;
     }}
+    .dock-btn svg {{ width: 46%; height: 46%; }}
     .dock-btn:hover {{ color: #fff; background: rgba(255, 255, 255, 0.08); }}
     .dock-btn.active {{
       color: #fff; background: rgba(255, 255, 255, 0.16);
@@ -342,76 +455,67 @@ def render_dashboard_html(
     }}
     .topbar {{
       display: flex; align-items: center; justify-content: space-between;
-      gap: 12px; margin-bottom: 10px; flex-wrap: wrap; flex-shrink: 0;
+      gap: 10px; margin-bottom: clamp(6px, 1vh, 12px); flex-wrap: nowrap; flex-shrink: 0;
     }}
     .search-pill {{
-      flex: 1 1 220px; max-width: 340px; min-width: 0; display: flex; align-items: center; gap: 10px;
-      padding: 8px 14px; border-radius: 11px;
+      flex: 1 1 180px; max-width: 340px; min-width: 0; display: flex; align-items: center; gap: 8px;
+      padding: clamp(6px, 0.8vh, 9px) 12px; border-radius: 11px;
       background: rgba(15, 10, 26, 0.38); border: 1px solid rgba(255, 255, 255, 0.07);
       color: rgba(235, 228, 250, 0.5); font-size: 12.5px;
     }}
     .search-pill input {{
-      background: transparent; border: none; outline: none; color: #f3f0fa; width: 100%; font-size: 13px;
+      background: transparent; border: none; outline: none; color: #f3f0fa; width: 100%;
+      min-width: 0; font-size: clamp(11.5px, 1vw, 13px);
     }}
     .search-pill input::placeholder {{ color: rgba(235, 228, 250, 0.5); }}
-    .top-actions {{ display: flex; align-items: center; gap: 12px; }}
+    .top-actions {{ display: flex; align-items: center; gap: 10px; min-width: 0; flex-shrink: 1; }}
     .icon-pill {{
-      position: relative; width: 42px; height: 42px; border-radius: 12px;
+      position: relative; width: clamp(34px, 3vw, 42px); height: clamp(34px, 3vw, 42px);
+      border-radius: 11px; flex-shrink: 0;
       background: rgba(255, 255, 255, 0.06); border: 1px solid rgba(255, 255, 255, 0.08);
       color: #e9e4f5; display: grid; place-items: center; cursor: pointer;
     }}
+    .icon-pill svg {{ width: 45%; height: 45%; }}
     .notif-dot {{
-      position: absolute; top: 9px; right: 10px; width: 7px; height: 7px; border-radius: 50%;
+      position: absolute; top: 8px; right: 9px; width: 7px; height: 7px; border-radius: 50%;
       background: #fbbf24; box-shadow: 0 0 8px rgba(251, 191, 36, 0.8);
     }}
     .run-chip {{
-      display: flex; align-items: center; gap: 10px; padding: 7px 14px; border-radius: 12px;
+      display: flex; align-items: center; gap: 9px; padding: 5px 12px; border-radius: 11px; min-width: 0;
       background: rgba(255, 255, 255, 0.06); border: 1px solid rgba(255, 255, 255, 0.09);
     }}
     .avatar-badge {{
-      width: 28px; height: 28px; border-radius: 8px;
-      background: linear-gradient(135deg, #8b5cf6, #6366f1);
+      width: clamp(24px, 2.2vw, 28px); height: clamp(24px, 2.2vw, 28px); border-radius: 8px;
+      background: linear-gradient(135deg, #8b5cf6, #6366f1); flex-shrink: 0;
       display: grid; place-items: center; font-weight: 700; font-size: 11px;
     }}
-    .run-chip-title {{ font-size: 12.5px; font-weight: 600; }}
-    .run-chip-sub {{ font-size: 11px; color: rgba(235, 228, 250, 0.55); }}
+    .run-chip-title {{
+      font-size: clamp(11.5px, 1vw, 12.5px); font-weight: 600;
+      white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 240px;
+    }}
+    .run-chip-sub {{
+      font-size: 10.5px; color: rgba(235, 228, 250, 0.55);
+      white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    }}
     .subheader {{
       display: flex; align-items: center; justify-content: space-between;
-      margin-bottom: 10px; flex-wrap: wrap; gap: 8px; flex-shrink: 0;
+      margin-bottom: clamp(6px, 1vh, 12px); flex-wrap: wrap; gap: 6px; flex-shrink: 0;
     }}
-    .page-title {{ font-size: 18px; font-weight: 600; letter-spacing: -0.02em; }}
-    .filter-row {{ display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }}
+    .page-title {{ font-size: clamp(15px, 1.4vw, 19px); font-weight: 600; letter-spacing: -0.02em; }}
+    .filter-row {{ display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; }}
     .filter-pill {{
-      display: inline-flex; align-items: center; gap: 6px; padding: 6px 11px; border-radius: 10px;
+      display: inline-flex; align-items: center; gap: 6px;
+      padding: clamp(4px, 0.5vh, 6px) 10px; border-radius: 9px;
       background: rgba(255, 255, 255, 0.06); border: 1px solid rgba(255, 255, 255, 0.08);
-      font-size: 12px; color: #e9e4f5;
+      font-size: clamp(10.5px, 0.9vw, 12px); color: #e9e4f5; white-space: nowrap;
     }}
-    .bento-top {{ display: grid; grid-template-columns: 1.55fr 1fr; gap: 12px; min-height: 0; }}
-    .bento-right {{ display: grid; grid-template-rows: 1fr 1fr; gap: 12px; min-height: 0; }}
-    .bento-bottom {{ display: grid; grid-template-columns: 1fr 1fr; gap: 12px; min-height: 0; }}
-    @media (max-width: 1120px) {{
-      body {{
-        height: auto; min-height: 100vh; overflow-y: auto; overflow-x: hidden;
-        padding: 14px; align-items: flex-start;
-      }}
-      .app-shell {{ height: auto; padding: 16px; border-radius: 20px; }}
-      .left-dock {{
-        position: static; transform: none; flex-direction: row;
-        justify-content: center; margin-bottom: 12px; width: 100%;
-      }}
-      .bento-top, .bento-bottom, .bento-right {{ grid-template-columns: 1fr; grid-template-rows: auto; }}
-    }}
-    @media (max-width: 600px) {{
-      body {{ padding: 10px; }}
-      .app-shell {{ padding: 12px; border-radius: 16px; }}
-      .card {{ padding: 14px; border-radius: 16px; }}
-      .seg button {{ padding: 5px 9px; font-size: 11px; }}
-      .glass-row {{ grid-template-columns: 1fr auto; gap: 8px 12px; }}
-      .glass-row .track {{ grid-column: 1 / -1; order: 3; }}
-      .donut-body {{ flex-wrap: wrap; }}
-    }}
+    .bento-top {{ display: grid; grid-template-columns: 1.55fr 1fr; gap: clamp(8px, 1.2vh, 14px); min-height: 0; }}
+    .bento-right {{ display: grid; grid-template-rows: 1fr 1fr; gap: clamp(8px, 1.2vh, 14px); min-height: 0; }}
+    .bento-bottom {{ display: grid; grid-template-columns: 1fr 1fr; gap: clamp(8px, 1.2vh, 14px); min-height: 0; }}
     .card {{
-      border-radius: 18px; padding: 14px 18px; min-width: 0; min-height: 0;
+      border-radius: clamp(14px, 1.4vw, 18px);
+      padding: clamp(10px, 1.3vh, 15px) clamp(12px, 1.4vw, 18px);
+      min-width: 0; min-height: 0; overflow: hidden;
       display: flex; flex-direction: column;
       background: linear-gradient(155deg, rgba(255, 255, 255, 0.075), rgba(255, 255, 255, 0.02));
       border: 1px solid rgba(255, 255, 255, 0.08);
@@ -419,84 +523,109 @@ def render_dashboard_html(
     }}
     .card-head {{
       display: flex; align-items: center; justify-content: space-between;
-      margin-bottom: 10px; gap: 8px; flex-wrap: wrap; flex-shrink: 0;
+      margin-bottom: clamp(6px, 0.9vh, 10px); gap: 8px; flex-wrap: wrap; flex-shrink: 0;
     }}
-    .card-title {{ display: flex; align-items: center; gap: 8px; font-size: 14px; font-weight: 500; color: #f3f0fa; }}
+    .card-title {{
+      display: flex; align-items: center; gap: 7px;
+      font-size: clamp(12.5px, 1.05vw, 14px); font-weight: 500; color: #f3f0fa;
+    }}
     .card-icon {{
-      width: 22px; height: 22px; border-radius: 6px; background: rgba(255, 255, 255, 0.07);
-      display: grid; place-items: center; font-size: 11px;
+      width: clamp(20px, 1.8vw, 24px); height: clamp(20px, 1.8vw, 24px);
+      border-radius: 6px; background: rgba(255, 255, 255, 0.07);
+      display: grid; place-items: center; color: rgba(235, 228, 250, 0.85); flex-shrink: 0;
     }}
+    .card-icon svg {{ width: 58%; height: 58%; }}
     .seg {{
       display: inline-flex; padding: 3px; border-radius: 10px;
       background: rgba(12, 8, 22, 0.45); border: 1px solid rgba(255, 255, 255, 0.06);
     }}
     .seg button {{
       border: none; background: transparent; color: rgba(235, 228, 250, 0.55);
-      padding: 5px 12px; border-radius: 7px; font-size: 11.5px; font-weight: 500; cursor: pointer;
+      padding: clamp(3px, 0.5vh, 5px) clamp(8px, 0.9vw, 12px);
+      border-radius: 7px; font-size: clamp(10.5px, 0.9vw, 11.5px); font-weight: 500; cursor: pointer;
     }}
     .seg button.active {{ background: rgba(255, 255, 255, 0.14); color: #fff; }}
     .stats-body {{
-      display: grid; grid-template-columns: 168px 1fr; gap: 14px;
+      display: grid; grid-template-columns: minmax(135px, 168px) 1fr; gap: clamp(10px, 1.2vw, 16px);
       align-items: stretch; flex: 1; min-height: 0;
     }}
-    .stats-body > div:last-child {{ min-height: 0; display: flex; align-items: center; }}
-    .chart-slot {{ width: 100%; max-height: 100%; }}
-    .chart-slot svg {{ max-height: 210px; }}
-    @media (max-width: 720px) {{ .stats-body {{ grid-template-columns: 1fr; }} }}
-    .kpi-stack {{ display: flex; flex-direction: column; gap: 10px; min-height: 0; }}
+    .stats-body > div:last-child {{ min-height: 0; min-width: 0; display: flex; align-items: center; }}
+    .chart-slot {{
+      width: 100%; height: 100%; min-height: 0;
+      display: flex; align-items: center; justify-content: center;
+    }}
+    .chart-slot svg {{ width: 100%; height: 100%; max-height: 100%; max-width: 100%; display: block; }}
+    .kpi-stack {{ display: flex; flex-direction: column; gap: clamp(6px, 0.9vh, 10px); min-height: 0; }}
     .sub-card {{
-      flex: 1; border-radius: 14px; padding: 12px 14px;
+      flex: 1; min-height: 0; border-radius: 14px; padding: clamp(8px, 1vh, 12px) clamp(10px, 1vw, 14px);
       background: linear-gradient(160deg, rgba(255, 255, 255, 0.065), rgba(255, 255, 255, 0.015));
       border: 1px solid rgba(255, 255, 255, 0.07);
       display: flex; flex-direction: column; justify-content: center;
     }}
-    .sub-label {{ font-size: 12px; color: rgba(235, 228, 250, 0.72); }}
-    .sub-metric-row {{ display: flex; align-items: center; gap: 8px; margin-top: 8px; flex-wrap: wrap; }}
-    .sub-val {{ font-size: 21px; font-weight: 600; letter-spacing: -0.02em; }}
+    .sub-label {{ font-size: clamp(11px, 0.9vw, 12px); color: rgba(235, 228, 250, 0.72); }}
+    .sub-metric-row {{
+      display: flex; align-items: center; gap: 6px; margin-top: clamp(4px, 0.7vh, 8px); flex-wrap: wrap;
+    }}
+    .sub-val {{ font-size: clamp(16px, 1.65vw, 22px); font-weight: 600; letter-spacing: -0.02em; }}
     .delta-pill {{
       font-size: 10.5px; font-weight: 600; padding: 2px 7px; border-radius: 999px;
-      background: rgba(12, 8, 22, 0.55); border: 1px solid rgba(255, 255, 255, 0.08);
+      background: rgba(12, 8, 22, 0.55); border: 1px solid rgba(255, 255, 255, 0.08); white-space: nowrap;
     }}
     .donut-body {{
       display: flex; align-items: center; justify-content: space-between;
-      gap: 12px; flex: 1; min-height: 0;
+      gap: 10px; flex: 1; min-height: 0;
     }}
-    .legend-list {{ display: flex; flex-direction: column; gap: 6px; flex: 1; min-width: 0; }}
+    .donut-body svg {{
+      flex-shrink: 0; width: clamp(58px, 5.8vw, 84px); height: clamp(58px, 5.8vw, 84px);
+    }}
+    .legend-list {{ display: flex; flex-direction: column; gap: clamp(3px, 0.5vh, 6px); flex: 1; min-width: 0; }}
     .legend-item {{
       display: flex; align-items: center; justify-content: space-between;
-      font-size: 12px; color: rgba(235, 228, 250, 0.78); gap: 8px;
+      font-size: clamp(10.5px, 0.9vw, 12px); color: rgba(235, 228, 250, 0.78); gap: 8px;
     }}
     .legend-left {{
-      display: flex; align-items: center; gap: 8px;
+      display: flex; align-items: center; gap: 7px;
       overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
     }}
     .dot {{ width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; }}
     .list-head-meta {{
-      display: flex; align-items: center; justify-content: space-between;
-      font-size: 11.5px; color: rgba(235, 228, 250, 0.52); margin-bottom: 10px; padding: 0 4px;
+      display: flex; align-items: center; justify-content: space-between; flex-shrink: 0;
+      font-size: 11px; color: rgba(235, 228, 250, 0.52); margin-bottom: clamp(5px, 0.8vh, 9px); padding: 0 4px;
     }}
     .pill-tag {{
       background: rgba(12, 8, 22, 0.48); padding: 2px 8px; border-radius: 6px;
       color: #e9e4f5; margin-left: 5px; font-weight: 600;
     }}
-    .row-stack {{ display: flex; flex-direction: column; gap: 8px; overflow-y: auto; flex: 1; min-height: 0; }}
+    .row-stack {{
+      display: flex; flex-direction: column; gap: clamp(5px, 0.7vh, 8px); overflow-y: auto; flex: 1; min-height: 0;
+    }}
     .glass-row {{
-      display: grid; grid-template-columns: 165px 1fr 78px; align-items: center; gap: 12px;
-      padding: 9px 12px; border-radius: 12px; flex-shrink: 0;
+      display: grid; grid-template-columns: minmax(120px, 165px) 1fr 72px; align-items: center; gap: 10px;
+      padding: clamp(6px, 0.8vh, 9px) 12px; border-radius: 12px; flex-shrink: 0;
       background: linear-gradient(90deg, rgba(255, 255, 255, 0.07), rgba(255, 255, 255, 0.025));
       border: 1px solid rgba(255, 255, 255, 0.07);
     }}
-    .row-name {{ font-size: 12.5px; font-weight: 600; }}
-    .row-sub {{ font-size: 11px; color: rgba(235, 228, 250, 0.55); margin-top: 2px; }}
+    .glass-row.active-exp {{
+      border-color: rgba(139, 92, 246, 0.65);
+      background: linear-gradient(90deg, rgba(139, 92, 246, 0.18), rgba(56, 189, 248, 0.08));
+    }}
+    .row-name {{
+      font-size: clamp(11.5px, 0.95vw, 12.5px); font-weight: 600;
+      white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    }}
+    .row-sub {{
+      font-size: 10.5px; color: rgba(235, 228, 250, 0.55); margin-top: 2px;
+      white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    }}
     .track {{
       height: 6px; border-radius: 999px; background: rgba(255, 255, 255, 0.14);
       overflow: hidden; display: flex;
     }}
     .fill-violet {{ background: linear-gradient(90deg, #7c3aed, #a78bfa); border-radius: 999px; height: 100%; }}
     .fill-coral {{ background: linear-gradient(90deg, #f43f5e, #fb7185); border-radius: 999px; height: 100%; }}
-    .row-val {{ text-align: right; font-size: 12.5px; font-weight: 500; }}
+    .row-val {{ text-align: right; font-size: clamp(11.5px, 0.95vw, 12.5px); font-weight: 500; }}
     .warn-popover {{
-      display: none; position: absolute; top: 76px; right: 16px; width: 380px; max-width: calc(100vw - 48px);
+      display: none; position: absolute; top: 68px; right: 16px; width: 380px; max-width: calc(100vw - 48px);
       padding: 16px; border-radius: 16px; background: rgba(24, 18, 38, 0.94);
       backdrop-filter: blur(24px); border: 1px solid rgba(251, 191, 36, 0.32);
       box-shadow: 0 20px 44px rgba(0, 0, 0, 0.55); z-index: 30; font-size: 12px; color: rgba(235, 228, 250, 0.8);
@@ -507,11 +636,26 @@ def render_dashboard_html(
     .view-panel {{ display: none; flex: 1; min-height: 0; overflow-y: auto; }}
     .view-panel.active {{ display: flex; flex-direction: column; }}
     #view-overview.view-panel.active {{
-      display: grid; grid-template-rows: 1.32fr 1fr; gap: 12px; overflow: hidden;
+      display: grid; grid-template-rows: 1.32fr 1fr; gap: clamp(8px, 1.2vh, 14px); overflow: hidden;
     }}
-    @media (max-width: 1120px) {{
-      #view-overview.view-panel.active {{ display: block; overflow: visible; }}
-      .bento-top {{ margin-bottom: 12px; }}
+    @media (max-width: 960px) {{
+      body {{ padding: 8px; }}
+      .app-shell {{ overflow: hidden; padding: 10px 12px; border-radius: 18px; }}
+      .left-dock {{
+        position: static; transform: none; flex-direction: row;
+        justify-content: center; align-self: center; margin-bottom: 8px; padding: 5px 10px;
+      }}
+      #view-overview.view-panel.active {{ display: flex; flex-direction: column; overflow-y: auto; gap: 10px; }}
+      .bento-top, .bento-bottom {{ grid-template-columns: 1fr; flex-shrink: 0; }}
+      .bento-right {{ grid-template-rows: auto auto; }}
+    }}
+    @media (max-width: 600px) {{
+      .topbar {{ flex-wrap: wrap; }}
+      .stats-body {{ grid-template-columns: 1fr; }}
+      .seg button {{ padding: 4px 8px; font-size: 10.5px; }}
+      .glass-row {{ grid-template-columns: 1fr auto; gap: 6px 10px; }}
+      .glass-row .track {{ grid-column: 1 / -1; order: 3; }}
+      .run-chip-sub {{ display: none; }}
     }}
     .table-wrap {{ width: 100%; overflow-x: auto; }}
     table {{ width: 100%; border-collapse: collapse; font-size: 12.5px; }}
@@ -523,6 +667,31 @@ def render_dashboard_html(
       display: inline-block; max-width: 100%; overflow-wrap: anywhere;
     }}
     .prov-list {{ padding-left: 18px; display: flex; flex-direction: column; gap: 8px; font-size: 12.5px; }}
+    .settings-grid {{ display: grid; grid-template-columns: 1fr 1fr; gap: 12px; min-height: 0; }}
+    @media (max-width: 960px) {{ .settings-grid {{ grid-template-columns: 1fr; }} }}
+    .form-grid {{ display: grid; grid-template-columns: 1fr 1fr; gap: 8px 10px; margin-bottom: 10px; }}
+    .form-grid label {{
+      display: flex; flex-direction: column; gap: 4px; font-size: 11px; color: rgba(235, 228, 250, 0.72);
+    }}
+    .form-grid input, .form-grid select {{
+      background: rgba(12, 8, 22, 0.55); border: 1px solid rgba(255, 255, 255, 0.12);
+      border-radius: 8px; padding: 6px 9px; color: #f3f0fa; font-size: 12px; outline: none;
+    }}
+    .form-grid label.chk-label {{
+      flex-direction: row; align-items: center; gap: 8px; align-self: end; padding-bottom: 6px;
+    }}
+    .btn-row {{ display: flex; flex-wrap: wrap; gap: 8px; }}
+    .btn-primary, .btn-glass, .btn-danger {{
+      border: none; border-radius: 9px; padding: 7px 12px; font-size: 11.5px; font-weight: 600; cursor: pointer;
+    }}
+    .btn-primary {{ background: linear-gradient(135deg, #7c3aed, #6366f1); color: #fff; }}
+    .btn-glass {{ background: rgba(255,255,255,0.09); border: 1px solid rgba(255,255,255,0.14); color: #f3f0fa; }}
+    .btn-danger {{ background: rgba(244, 63, 94, 0.25); border: 1px solid rgba(251, 113, 133, 0.45); color: #fecdd3; }}
+    .status-box {{
+      margin-top: 10px; padding: 8px 10px; border-radius: 9px; font-size: 11.5px;
+      background: rgba(12, 8, 22, 0.52); border: 1px solid rgba(255, 255, 255, 0.08);
+      color: rgba(235, 228, 250, 0.85); overflow-wrap: anywhere;
+    }}
   </style>
 </head>
 <body>
@@ -547,16 +716,22 @@ def render_dashboard_html(
       <button class="dock-btn" onclick="showView('provenance', this)" title="Provenance &amp; Methodology">
         <svg width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24">
           <path d="M12 2l7 4v6c0 5-3.5 8.5-7 10-3.5-1.5-7-5-7-10V6z"/></svg>
-      </button>
+      </button>{settings_dock_btn}
     </aside>
 
     <header class="topbar">
       <div class="search-pill">
         <svg width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
           <circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
-        <input type="text" placeholder="Jump to experiment, hash, or regime..." aria-label="Search"/>
+        <input
+          id="searchInput"
+          type="text"
+          oninput="filterDashboard(this.value)"
+          placeholder="Jump to experiment, hash, or regime..."
+          aria-label="Search"
+        />
       </div>
-      <div class="top-actions">
+      <div class="top-actions">{settings_top_btn}
         <button class="icon-pill" onclick="document.getElementById('warnPop').classList.toggle('open')"
           title="Metric Validity Warnings">
           <svg width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24">
@@ -568,7 +743,7 @@ def render_dashboard_html(
           <div class="avatar-badge">OQ</div>
           <div>
             <div class="run-chip-title">{html.escape(bundle.experiment_label)}</div>
-            <div class="run-chip-sub">{html.escape(d.symbol)} · {html.escape(d.timeframe)} · Read-Only</div>
+            <div class="run-chip-sub">{html.escape(d.symbol)} · {html.escape(d.timeframe)} · {mode_tag}</div>
           </div>
         </div>
       </div>
@@ -585,6 +760,9 @@ def render_dashboard_html(
         <div class="filter-pill">Snapshot: {html.escape(snap_short)}</div>
         <div class="filter-pill">{m.elapsed_days:.2f}d · {m.bar_count} bars ({d.gap_count} gaps)</div>
         <div class="filter-pill">Holdout: {html.escape(iso_chip)}</div>
+        <div class="filter-pill">
+          Edge: Grade {html.escape(diag.grade)} ({diag.institutional_score}/100 · {html.escape(psr_chip)})
+        </div>
       </div>
     </div>
 
@@ -593,11 +771,19 @@ def render_dashboard_html(
       <div class="bento-top">
         <div class="card">
           <div class="card-head">
-            <div class="card-title"><span class="card-icon">📊</span>General stats</div>
+            <div class="card-title">
+              <span class="card-icon">
+                <svg fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                  <path d="M4 19h16M7 15V9m5 6V5m5 10v-4"/>
+                </svg>
+              </span>
+              General stats
+            </div>
             <div class="seg">
               <button class="active" onclick="showChart('bench', this)">Benchmark vs Strategy</button>
               <button onclick="showChart('drawdown', this)">Drawdown</button>
               <button onclick="showChart('folds', this)">Excess</button>
+              <button onclick="showChart('edge', this)">Edge &amp; Tail</button>
             </div>
           </div>
           <div class="stats-body">
@@ -623,6 +809,7 @@ def render_dashboard_html(
               <div id="chart-bench" class="chart-slot">{chart_bh}</div>
               <div id="chart-drawdown" class="chart-slot" style="display:none">{chart_dd}</div>
               <div id="chart-folds" class="chart-slot" style="display:none">{chart_folds}</div>
+              <div id="chart-edge" class="chart-slot" style="display:none">{chart_edge}</div>
             </div>
           </div>
         </div>
@@ -630,7 +817,14 @@ def render_dashboard_html(
         <div class="bento-right">
           <div class="card">
             <div class="card-head" style="margin-bottom:12px">
-              <div class="card-title"><span class="card-icon">🧭</span>Market regimes</div>
+              <div class="card-title">
+                <span class="card-icon">
+                  <svg fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                    <circle cx="12" cy="12" r="9"/><path d="M12 3v9l6.5 3.5"/>
+                  </svg>
+                </span>
+                Market regimes
+              </div>
             </div>
             <div class="donut-body">
               <div class="legend-list num">{reg_legend}</div>
@@ -639,7 +833,14 @@ def render_dashboard_html(
           </div>
           <div class="card">
             <div class="card-head" style="margin-bottom:12px">
-              <div class="card-title"><span class="card-icon">⚡</span>Risk &amp; exposure</div>
+              <div class="card-title">
+                <span class="card-icon">
+                  <svg fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                    <path d="M13 2L4 14h7l-1 8 9-12h-7l1-8z"/>
+                  </svg>
+                </span>
+                Risk &amp; exposure
+              </div>
             </div>
             <div class="donut-body">
               <div class="legend-list num">
@@ -656,6 +857,10 @@ def render_dashboard_html(
                   <span class="legend-left"><i class="dot" style="background:#64748b"></i> Sharpe / Sortino</span>
                   <span>{_fmt_num(m.sharpe_ratio)} / {_fmt_num(m.sortino_ratio)}</span>
                 </div>
+                <div class="legend-item">
+                  <span class="legend-left"><i class="dot" style="background:#fbbf24"></i> VaR95 / CVaR95</span>
+                  <span>{_fmt_pct(diag.var_95_bar)} / {_fmt_pct(diag.cvar_95_bar)}</span>
+                </div>
               </div>
               {risk_donut}
             </div>
@@ -666,7 +871,14 @@ def render_dashboard_html(
       <div class="bento-bottom">
         <div class="card">
           <div class="card-head" style="margin-bottom:12px">
-            <div class="card-title"><span class="card-icon">🧪</span>Experiment comparison</div>
+            <div class="card-title">
+              <span class="card-icon">
+                <svg fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                  <path d="M9 3h6m-5 0v5l-5 9a2 2 0 001.7 3h10.6a2 2 0 001.7-3l-5-9V3"/>
+                </svg>
+              </span>
+              Experiment comparison
+            </div>
           </div>
           <div class="list-head-meta">
             <span>Runs <span class="pill-tag">{len(comparisons)}</span></span>
@@ -677,7 +889,14 @@ def render_dashboard_html(
         </div>
         <div class="card">
           <div class="card-head" style="margin-bottom:12px">
-            <div class="card-title"><span class="card-icon">📐</span>Walk-forward &amp; holdout</div>
+            <div class="card-title">
+              <span class="card-icon">
+                <svg fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                  <path d="M4 19h16M7 15l4-4 3 3 5-6"/>
+                </svg>
+              </span>
+              Walk-forward &amp; holdout
+            </div>
           </div>
           <div class="list-head-meta">
             <span>Folds <span class="pill-tag">{fold_count}</span></span>
@@ -742,10 +961,12 @@ def render_dashboard_html(
           <li>Simulation Config Fingerprint: <code>{html.escape(sim.simulation_config_fingerprint)}</code></li>
           <li>Regime Config Fingerprint: <code>{html.escape(bundle.regimes.regime_config_fingerprint)}</code></li>
         </ul>
+        <h3 style="font-size:13.5px;margin:18px 0 8px;">Institutional Quant Diagnostics</h3>
+        <ul class="prov-list">{diag_li}</ul>
         <h3 style="font-size:13.5px;margin:18px 0 8px;">Methodology Limitations</h3>
         <ul class="prov-list">{lim_li}</ul>
       </div>
-    </section>
+    </section>{settings_panel_html}
   </div>
   <script>
     function showView(name, btn) {{
@@ -756,10 +977,17 @@ def render_dashboard_html(
     }}
     function showChart(mode, btn) {{
       document.querySelectorAll('.chart-slot').forEach(c => c.style.display = 'none');
-      document.getElementById('chart-' + mode).style.display = 'block';
+      document.getElementById('chart-' + mode).style.display = 'flex';
       document.querySelectorAll('.seg button').forEach(b => b.classList.remove('active'));
       if (btn) btn.classList.add('active');
     }}
+    function filterDashboard(rawQuery) {{
+      const q = (rawQuery || '').trim().toLowerCase();
+      document.querySelectorAll('.glass-row, tbody tr').forEach(el => {{
+        const txt = (el.textContent || '').toLowerCase();
+        el.style.display = (!q || txt.includes(q)) ? '' : 'none';
+      }});
+    }}{settings_js}
   </script>
 </body>
 </html>

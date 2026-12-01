@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import urllib.error
 import urllib.request
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -91,13 +92,17 @@ def test_research_workbench_html_and_local_server(tmp_path: Path) -> None:
     comparisons = ResearchWorkbench.compare_experiments([b1, b2])
     assert len(comparisons) == 2
 
-    html_doc = render_dashboard_html(b1, comparisons)
+    html_doc = render_dashboard_html(b1, comparisons, selected_index=0)
     assert "READ-ONLY RESEARCH INTERFACE (NO LIVE EXECUTION)" in html_doc
     assert record.snapshot_id in html_doc
     assert "Metric Validity Warnings" in html_doc
     assert "Walk-Forward, Holdout &amp; Sensitivity" in html_doc
     assert "Market Regimes &amp; ML Justification" in html_doc
     assert "v1.1-strict-vol" in html_doc
+    assert 'href="/?exp=0"' in html_doc
+    assert 'href="/?exp=1"' in html_doc
+    assert "active-exp" in html_doc
+    assert "filterDashboard" in html_doc
 
     server = DashboardServer([b1, b2])
     server.start()
@@ -111,8 +116,35 @@ def test_research_workbench_html_and_local_server(tmp_path: Path) -> None:
             summary = json.loads(resp.read().decode("utf-8"))
             assert summary["snapshot_id"] == record.snapshot_id
             assert summary["experiment_count"] == 2
+            assert summary["selected_experiment_index"] == 0
+            assert summary["primary_experiment"] == "v1.1-default"
+        with urllib.request.urlopen(f"{server.url}/?exp=1", timeout=5.0) as resp:
+            assert resp.status == 200
+            exp_body = resp.read().decode("utf-8")
+            assert "v1.1-strict-vol" in exp_body
+        with urllib.request.urlopen(f"{server.url}/api/summary?exp=1", timeout=5.0) as resp:
+            assert resp.status == 200
+            exp_summary = json.loads(resp.read().decode("utf-8"))
+            assert exp_summary["selected_experiment_index"] == 1
+            assert exp_summary["primary_experiment"] == "v1.1-strict-vol"
+        for bad_q in ("exp=99", "exp=-1", "exp=abc", "exp="):
+            try:
+                urllib.request.urlopen(f"{server.url}/?{bad_q}", timeout=5.0)
+                raise AssertionError(f"Expected 400 for {bad_q}")
+            except urllib.error.HTTPError as err:
+                assert err.code == 400
+            try:
+                urllib.request.urlopen(f"{server.url}/api/summary?{bad_q}", timeout=5.0)
+                raise AssertionError(f"Expected 400 for /api/summary?{bad_q}")
+            except urllib.error.HTTPError as err:
+                assert err.code == 400
     finally:
         server.stop()
+
+    # Dashboard GET navigation must never mutate catalog datasets, holdout locks, or experiment runs
+    assert len(catalog.list_datasets()) == 1
+    assert catalog.list_experiment_runs() == []
+    assert catalog.has_holdout_evaluation(record.snapshot_id, "") is False
 
 
 def test_dashboard_security_non_loopback_post_rejection_and_xss_escaping(tmp_path: Path) -> None:

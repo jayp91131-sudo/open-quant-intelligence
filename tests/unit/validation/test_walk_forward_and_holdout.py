@@ -143,3 +143,121 @@ def test_walk_forward_selection_and_single_shot_holdout_determinism(tmp_path: Pa
     unsorted[10], unsorted[11] = unsorted[11], unsorted[10]
     with pytest.raises(HoldoutLeakageError, match="strictly chronologically ordered"):
         ChronologicalSplitter.build_plan(unsorted, split_cfg)
+
+    # Persistent holdout lock backed by DuckDBCatalog blocks cross-run reuse
+    catalog, _, _ = commit_and_build_context(tmp_path / "persistent", candles)
+    ValidationRunner.run(
+        candles,
+        ctx,
+        lambda c: V11BaselineStrategy(c),  # type: ignore[arg-type]
+        [V11BaselineConfig(volume_multiple=2.0)],
+        sim_config=sim_cfg,
+        split_config=split_cfg,
+        catalog=catalog,
+    )
+    with pytest.raises(HoldoutLeakageError, match="Persistent holdout lock"):
+        ValidationRunner.run(
+            candles,
+            ctx,
+            lambda c: V11BaselineStrategy(c),  # type: ignore[arg-type]
+            [V11BaselineConfig(volume_multiple=2.5)],
+            sim_config=sim_cfg,
+            split_config=split_cfg,
+            catalog=catalog,
+        )
+    # Explicit allow_repeated_holdout=True permits re-running when intentionally requested
+    rerun = ValidationRunner.run(
+        candles,
+        ctx,
+        lambda c: V11BaselineStrategy(c),  # type: ignore[arg-type]
+        [V11BaselineConfig(volume_multiple=2.5)],
+        sim_config=sim_cfg,
+        split_config=split_cfg,
+        catalog=catalog,
+        allow_repeated_holdout=True,
+    )
+    assert rerun.holdout_result.holdout_used_for_selection is False
+
+    # Cross-instance persistence: new DuckDBCatalog instance + different strategy family are still blocked
+    from open_quant_intelligence.storage import DuckDBCatalog
+    from open_quant_intelligence.strategy import V11ExitOverlayConfig, V11ExitOverlayStrategy
+
+    reopened_catalog = DuckDBCatalog(catalog.db_path)
+    with pytest.raises(HoldoutLeakageError, match="Persistent holdout lock"):
+        ValidationRunner.run(
+            candles,
+            ctx,
+            lambda c: V11ExitOverlayStrategy(c),  # type: ignore[arg-type]
+            [V11ExitOverlayConfig(volume_multiple=2.0)],
+            sim_config=sim_cfg,
+            split_config=split_cfg,
+            catalog=reopened_catalog,
+        )
+
+
+def test_persistent_holdout_concurrency_and_failure_recovery(tmp_path: Path) -> None:
+    """Verify atomic holdout claim prevents concurrent reuse and releases lock on aborted run."""
+    import threading
+
+    from open_quant_intelligence.storage import DuckDBCatalog
+    from open_quant_intelligence.validation import HoldoutLeakageError
+
+    candles = _make_trend_candles(180)
+    catalog, _, ctx = commit_and_build_context(tmp_path, candles)
+    split_cfg = ValidationSplitConfig(
+        holdout_fraction=0.2,
+        n_folds=3,
+        anchored=True,
+        min_train_bars=60,
+        min_test_bars=20,
+    )
+    sim_cfg = SimulationConfig(initial_cash=10_000.0, fee_rate=0.001, slippage_rate=0.001)
+
+    # 1. Aborted run releases PENDING lock so subsequent valid run succeeds
+    def _failing_factory(_cfg: object) -> V11BaselineStrategy:
+        raise RuntimeError("Simulated candidate evaluation crash")
+
+    with pytest.raises(RuntimeError, match="Simulated candidate evaluation crash"):
+        ValidationRunner.run(
+            candles,
+            ctx,
+            _failing_factory,  # type: ignore[arg-type]
+            [V11BaselineConfig(volume_multiple=2.0)],
+            sim_config=sim_cfg,
+            split_config=split_cfg,
+            catalog=catalog,
+        )
+
+    # 2. Concurrent validation attempts against same snapshot/window:
+    # exactly one succeeds, one raises HoldoutLeakageError
+    barrier = threading.Barrier(2)
+    results: list[str] = []
+    lock = threading.Lock()
+
+    def _worker() -> None:
+        cat = DuckDBCatalog(catalog.db_path)
+        barrier.wait(timeout=10.0)
+        try:
+            ValidationRunner.run(
+                candles,
+                ctx,
+                lambda c: V11BaselineStrategy(c),  # type: ignore[arg-type]
+                [V11BaselineConfig(volume_multiple=2.0)],
+                sim_config=sim_cfg,
+                split_config=split_cfg,
+                catalog=cat,
+            )
+            outcome = "ok"
+        except HoldoutLeakageError:
+            outcome = "blocked"
+        with lock:
+            results.append(outcome)
+
+    t1 = threading.Thread(target=_worker)
+    t2 = threading.Thread(target=_worker)
+    t1.start()
+    t2.start()
+    t1.join(timeout=30.0)
+    t2.join(timeout=30.0)
+
+    assert sorted(results) == ["blocked", "ok"]

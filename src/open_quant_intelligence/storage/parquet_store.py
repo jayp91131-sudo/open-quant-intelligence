@@ -3,11 +3,13 @@
 import ctypes
 import os
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 import duckdb
 
+from open_quant_intelligence.domain.candle import Candle
 from open_quant_intelligence.storage.fingerprint import compute_file_sha256
 from open_quant_intelligence.storage.manifest import (
     DurabilityMode,
@@ -30,6 +32,18 @@ class StagingRowMismatchError(StorageError):
     """Raised when staging file row count does not match admitted record count."""
 
 
+def _validate_regular_parquet_path(path: Path, *, must_exist: bool) -> Path:
+    """Reject symlinked or non-regular Parquet paths to mitigate filesystem redirection."""
+    if path.is_symlink():
+        raise StorageError(f"Symlinked Parquet path rejected for security: {path}")
+    if must_exist:
+        if not path.exists():
+            raise StorageError(f"Parquet file does not exist: {path}")
+        if not path.is_file():
+            raise StorageError(f"Parquet path is not a regular file: {path}")
+    return path
+
+
 def write_staging_parquet(
     arg1: Any,
     arg2: Any,
@@ -48,6 +62,7 @@ def write_staging_parquet(
         path = Path(arg2)
 
     path.parent.mkdir(parents=True, exist_ok=True)
+    _validate_regular_parquet_path(path, must_exist=False)
 
     if not candles:
         return 0
@@ -111,6 +126,7 @@ def write_staging_parquet(
     # Verify staging row count
     verify_con = duckdb.connect(":memory:")
     try:
+        verify_con.execute("SET TimeZone = 'UTC'")
         escaped_path = str(path).replace("'", "''")
         res = verify_con.execute(f"SELECT count(*) FROM read_parquet('{escaped_path}')").fetchone()
         row_count = res[0] if res else 0
@@ -192,3 +208,53 @@ def publish_staging_file_no_clobber(
         sync_directory(t_path.parent, durability_mode=durability_mode)
 
     return compute_file_sha256(t_path)
+
+
+def _to_utc(dt: datetime) -> datetime:
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
+def load_candles_from_parquet(parquet_path: Path | str) -> tuple[Candle, ...]:
+    """Load and validate canonical closed Candle objects ordered by open_time from a Parquet file."""
+    path = _validate_regular_parquet_path(Path(parquet_path), must_exist=True)
+
+    con = duckdb.connect(":memory:")
+    try:
+        con.execute("SET TimeZone = 'UTC'")
+        escaped_path = str(path).replace("'", "''")
+        rows = con.execute(
+            f"""
+            SELECT
+                exchange_id, market_type, symbol, timeframe,
+                open_time, close_time,
+                open, high, low, close,
+                base_volume, quote_volume, trade_count
+            FROM read_parquet('{escaped_path}', hive_partitioning=false)
+            ORDER BY open_time ASC
+            """
+        ).fetchall()
+    finally:
+        con.close()
+
+    candles = [
+        Candle(
+            exchange_id=row[0],
+            market_type=row[1],
+            symbol=row[2],
+            timeframe=row[3],
+            open_time=_to_utc(row[4]),
+            close_time=_to_utc(row[5]) if row[5] is not None else None,
+            open=row[6],
+            high=row[7],
+            low=row[8],
+            close=row[9],
+            base_volume=row[10],
+            quote_volume=row[11],
+            trade_count=row[12],
+            is_closed=True,
+        )
+        for row in rows
+    ]
+    return tuple(candles)

@@ -10,6 +10,7 @@ from open_quant_intelligence.domain.candle import Candle
 from open_quant_intelligence.storage.fingerprint import compute_file_sha256
 from open_quant_intelligence.storage.parquet_store import (
     RecoveryConflictError,
+    load_candles_from_parquet,
     publish_staging_file_no_clobber,
     write_staging_parquet,
 )
@@ -93,3 +94,55 @@ def test_no_clobber_publication_idempotent_when_hash_matches(tmp_path: Path) -> 
     # Publication succeeds without error
     publish_staging_file_no_clobber(staging_file, target_file)
     assert target_file.exists()
+
+
+def test_load_candles_from_parquet_round_trip(tmp_path: Path) -> None:
+    """Parquet reader restores ordered UTC-aware Candle objects matching staged data."""
+    staging_file = tmp_path / "roundtrip.parquet"
+    candles = _make_candles(6)
+    write_staging_parquet(staging_file, candles, record_count=6)
+
+    loaded = load_candles_from_parquet(staging_file)
+    assert len(loaded) == 6
+    assert [c.open_time for c in loaded] == [c.open_time for c in candles]
+    assert all(c.open_time.tzinfo == timezone.utc for c in loaded)
+    assert all(c.close_time is not None and c.close_time.tzinfo == timezone.utc for c in loaded)
+    assert [c.close for c in loaded] == [c.close for c in candles]
+
+
+def test_load_candles_preserves_symbol_in_hive_path_orders_rows_and_matches_fingerprint(tmp_path: Path) -> None:
+    """Verify hive_partitioning=false preserves BTC/USDT, orders out-of-order rows, and matches fingerprint."""
+    from open_quant_intelligence.data.validation import validate_candles
+    from open_quant_intelligence.storage.fingerprint import compute_content_fingerprint
+
+    hive_path = (
+        tmp_path
+        / "datasets"
+        / "exchange=binance"
+        / "market=spot"
+        / "symbol=BTC_USDT"
+        / "timeframe=1h"
+        / "part-000.parquet"
+    )
+    ordered = _make_candles(5)
+    # Write reversed rows to verify load_candles_from_parquet enforces ORDER BY open_time ASC
+    reversed_candles = list(reversed(ordered))
+    write_staging_parquet(hive_path, reversed_candles, record_count=5)
+
+    loaded = load_candles_from_parquet(hive_path)
+    assert [c.symbol for c in loaded] == ["BTC/USDT"] * 5
+    assert [c.open_time for c in loaded] == [c.open_time for c in ordered]
+
+    since_ms = int(ordered[0].open_time.timestamp() * 1000)
+    until_ms = int(ordered[-1].close_time.timestamp() * 1000)  # type: ignore[union-attr]
+    fp_orig = compute_content_fingerprint(ordered, "binance", "spot", "BTC/USDT", "1h", since_ms, until_ms)
+    fp_loaded = compute_content_fingerprint(loaded, "binance", "spot", "BTC/USDT", "1h", since_ms, until_ms)
+    assert fp_loaded == fp_orig
+
+    # Duplicate timestamps inside a Parquet file are flagged by M0 validation
+    dup_path = tmp_path / "dup.parquet"
+    write_staging_parquet(dup_path, [ordered[0], ordered[0]], record_count=2)
+    dup_loaded = load_candles_from_parquet(dup_path)
+    res = validate_candles(dup_loaded)
+    assert not res.is_valid
+    assert any(e.issue_type == "DUPLICATE_TIMESTAMP" for e in res.errors)
